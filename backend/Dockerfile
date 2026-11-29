@@ -36,6 +36,13 @@ COPY --from=build /app/dist ./dist
 # `prisma db seed`, which runs prisma/seed.ts through tsx, works in-container.
 COPY --from=build /app/src ./src
 
+# Pre-create the log directory owned by the user the container actually runs
+# as (node:22-alpine's `node` user is uid/gid 1000:1000). A plain `mkdir` at
+# startup would be root-owned under a bind mount the host hasn't pre-chowned,
+# and this is also what seeds a *named* volume's initial ownership on first
+# mount — see backend/CLAUDE.md's Logging section for the bind-mount case.
+RUN mkdir -p /app/logs && chown node:node /app/logs
+
 # Run as the unprivileged user that the node image already provides.
 USER node
 

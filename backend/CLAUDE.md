@@ -496,6 +496,55 @@ reports the constraint index at
 **not** in Prisma's older `meta.target` array. Both shapes are handled. If you
 add error mapping, verify the real payload rather than assuming the old shape.
 
+## Logging
+
+`src/logging/` + `src/middleware/requestContext.ts`. Pino, writing structured
+JSON lines to both stdout (`docker compose logs backend`) and a rotating file
+— the file is the primary consumer, meant for an agent to `cat`/`grep`, not
+for a human tailing a terminal.
+
+- **Rotation** (`src/logging/logger.ts`, via `rotating-file-stream`): daily
+  (UTC boundary) or past `LOG_MAX_SIZE` (default `20M`), whichever comes
+  first. Files are named `piggy-backend_YYYYMMDDHHmm.log` — UTC, same reason
+  `recurring.ts`'s month arithmetic avoids server-local time.
+- **Retention** is a custom age-based sweep, not `rotating-file-stream`'s own
+  `maxFiles` — that caps a file *count*, and a size-triggered rotation on a
+  busy day would silently shave time off the window instead of a clean
+  `LOG_RETENTION_DAYS` (default 7). The sweep parses the timestamp back out
+  of the filename and deletes anything older, run on every `'rotated'` event
+  and once at boot (to catch days the process was simply down) — no cron,
+  same "sweep lazily" shape as `ensureGenerated` in `recurring.ts`.
+- **Trace + user correlation** (`src/logging/context.ts`): an
+  `AsyncLocalStorage<{ traceId, userId?, email? }>`, opened by
+  `withRequestContext` before anything else runs (so even a rejected CORS
+  preflight or a 401 logs with a trace id), and fed into the shared logger's
+  `mixin()` — every `logger.*()` call anywhere, and pino-http's own
+  access-log line, pick up the current request's fields automatically, with
+  no `req`/`log` threading through call sites. `traceId` is reused from an
+  inbound `x-request-id` header when present (else `crypto.randomUUID()`)
+  and echoed back on the response, so a bug report can be matched to a log
+  line afterward.
+- **Identity**: the access token only ever carries `{ userId }` (see Auth
+  above) and `User` has no `username` column — just `email`. `requireAuth`
+  mutates the request's existing log context with `userId` (free) and
+  `email` (`src/logging/userContext.ts`, one `prisma.user.findUnique` per
+  user id, cached forever in-process — there's no route that edits a user's
+  email today, so there's nothing to invalidate). That lookup sits **outside**
+  `requireAuth`'s token-verification `try/catch`, so a DB hiccup there
+  surfaces as a 500 rather than a misleading "invalid token" 401.
+- **Where files live**: bind-mounted at `./backend/logs` → `/app/logs`
+  (`docker-compose.yml`), deliberately a bind mount rather than a named
+  volume — the point is a host path an agent can read directly, not storage
+  durability. `LOG_DIR` defaults to the relative `logs` folder otherwise, so
+  `npm run dev` on the host lands in the same `backend/logs/` with no
+  extra config. The `Dockerfile` pre-creates `/app/logs` owned by `node`
+  (uid/gid **1000:1000** on `node:22-alpine`) before `USER node` — load-bearing
+  for a *named* volume (Docker seeds one from whatever already exists at that
+  path in the image) and harmless otherwise. **A bind mount on a real Linux
+  host enforces host-side UID ownership**, unlike Colima's dev-side
+  translation — see root `CLAUDE.md`'s Production section for what that means
+  for prod.
+
 ## Docker
 
 `Dockerfile` is 3-stage: `deps` (full `npm ci`) → `build` (`prisma generate` +

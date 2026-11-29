@@ -53,7 +53,9 @@ host-run commands. There is no `backend/.env`. Keys: `POSTGRES_USER`,
 `CORS_ORIGIN`, `DATABASE_URL`, plus the auth block: `GOOGLE_CLIENT_ID`,
 `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `ACCESS_TOKEN_EXPIRY`,
 `REFRESH_TOKEN_EXPIRY_DAYS`, and `INVITE_EXPIRY_MINUTES` for household
-sharing (a security parameter — see `docs/sharing.md`).
+sharing (a security parameter — see `docs/sharing.md`), plus `LOG_MAX_SIZE`,
+`LOG_RETENTION_DAYS`, and `LOG_LEVEL` for the backend's log files (see
+`backend/CLAUDE.md`'s Logging section and § Production below).
 
 The frontend has its own `frontend/.env.local` (template: `frontend/.env.example`)
 for `VITE_API_URL` and `VITE_GOOGLE_CLIENT_ID`. **`VITE_GOOGLE_CLIENT_ID` and the
@@ -92,6 +94,20 @@ Two facts worth knowing regardless of where it runs:
 - **Production sits behind a CDN that caches.** A deploy reaching the host has
   not necessarily reached the browser — see `frontend/CLAUDE.md` § Cache
   headers before debugging a change that "didn't ship".
+
+**The backend writes log files to `/app/logs` in its container
+(`backend/CLAUDE.md` § Logging) — the ops repo's compose overlay needs its
+own volume mount for them to persist or be reachable at all**, since nothing
+here can add one to infrastructure this repo doesn't own. Either:
+- a bind mount to a host path, matching dev's `./backend/logs:/app/logs` —
+  the image pre-creates `/app/logs` owned by uid/gid `1000:1000` (the
+  `node:22-alpine` `node` user), but **a real Linux host still enforces
+  host-side ownership on a bind mount**, unlike Colima's dev-side
+  translation, so the host path needs `mkdir -p <path> && chown 1000:1000
+  <path>` before the first `docker compose up` over there; or
+- a named volume instead — no host chown needed, at the cost of needing
+  `docker cp`/`docker run` to read a file from outside the container rather
+  than a plain `cat`.
 
 Deliberately *not* in this repo any more: there is no CD workflow, no
 registry push, and no infrastructure-as-code. A merge to main runs `ci.yml`
