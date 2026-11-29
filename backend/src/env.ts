@@ -73,4 +73,13 @@ export const env = {
   // total exposure is (how many codes are live) x (how long each one lives).
   // See docs/sharing.md before raising it.
   inviteExpiryMinutes: positiveInt('INVITE_EXPIRY_MINUTES', 60),
+
+  // --- logging ---
+  // Defaults to a relative path so `npm run dev` on the host and the
+  // container both land in backend/logs/ without extra config; the container
+  // overrides it to /app/logs via docker-compose.yml. See backend/CLAUDE.md.
+  logDir: process.env.LOG_DIR ?? 'logs',
+  logMaxSize: process.env.LOG_MAX_SIZE ?? '20M',
+  logRetentionDays: positiveInt('LOG_RETENTION_DAYS', 7),
+  logLevel: process.env.LOG_LEVEL ?? 'info',
 }

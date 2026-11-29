@@ -16,6 +16,7 @@ backend/src/generated/
 # Logs / OS cruft
 *.log
 npm-debug.log*
+backend/logs/
 .DS_Store
 
 # Editors

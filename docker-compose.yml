@@ -43,8 +43,18 @@ services:
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
       ACCESS_TOKEN_EXPIRY: ${ACCESS_TOKEN_EXPIRY:-15m}
       REFRESH_TOKEN_EXPIRY_DAYS: ${REFRESH_TOKEN_EXPIRY_DAYS:-30}
+      # Logging. LOG_DIR is fixed to the container path, not host-configurable
+      # — it's what the bind mount below targets.
+      LOG_DIR: /app/logs
+      LOG_MAX_SIZE: ${LOG_MAX_SIZE:-20M}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-7}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       - "${BACKEND_PORT:-3000}:3000"
+    volumes:
+      # A bind mount, not a named volume: the point is a host-readable file an
+      # AI agent (or a human) can cat/grep directly, not storage durability.
+      - ./backend/logs:/app/logs
     # Apply any pending migrations before the server starts accepting traffic.
     command: sh -c "npx prisma migrate deploy && node dist/index.js"
 

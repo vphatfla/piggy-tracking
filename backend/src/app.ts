@@ -1,9 +1,14 @@
+import { randomUUID } from 'node:crypto'
 import cookieParser from 'cookie-parser'
 import cors from 'cors'
 import express, { type NextFunction, type Request, type Response } from 'express'
+import { pinoHttp } from 'pino-http'
 import { env } from './env.ts'
 import { Prisma } from './generated/prisma/client.ts'
 import { HttpError } from './http.ts'
+import { currentLogContext } from './logging/context.ts'
+import { logger } from './logging/logger.ts'
+import { withRequestContext } from './middleware/requestContext.ts'
 import { authRouter } from './routes/auth.ts'
 import { budgetsRouter } from './routes/budgets.ts'
 import { categoriesRouter } from './routes/categories.ts'
@@ -17,6 +22,20 @@ import { usersRouter } from './routes/users.ts'
 
 export function createApp() {
   const app = express()
+
+  // Mounted before anything else so a trace id exists for every request this
+  // process handles — a rejected CORS preflight and a 401 included.
+  app.use(withRequestContext)
+  // One structured access-log line per request, through the same logger
+  // instance so its mixin (traceId/userId/email) applies here too. genReqId
+  // unifies pino-http's own req.id with our traceId instead of minting a
+  // second, unrelated one.
+  app.use(
+    pinoHttp({
+      logger,
+      genReqId: () => currentLogContext()?.traceId ?? randomUUID(),
+    }),
+  )
 
   // `credentials: true` is what lets the browser send the httpOnly refresh
   // cookie to this different origin. It is only honoured alongside an explicit
@@ -70,7 +89,7 @@ export function createApp() {
       }
     }
 
-    console.error(err)
+    logger.error({ err }, 'Unhandled error')
     res.status(500).json({ error: 'Internal server error' })
   })
 
