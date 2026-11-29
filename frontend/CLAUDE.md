@@ -653,6 +653,31 @@ Three more small rules, each avoiding a dangling or ambiguous node:
   palette wraps and two entries share a hue. Not solved; Apple's own system
   colours top out at 12 too.
 
+**Each node's amount is a second line under its name**, not just a tooltip —
+`MoneyFlowChart.tsx`'s `FlowNode` draws it in `fill-label-secondary`
+directly below the name, same position (left of terminal nodes, right of
+everything else) rather than inside the coloured bar: text rotated into a
+thin bar was tried and is hard to read, which is why this is two ordinary
+horizontal lines next to the bar instead. Skipped (name only, no second
+line) when the bar's own height drops below ~24px — `nodePadding` is a flat
+gap regardless of how many nodes share a column, so a sliver that thin has
+no real room for a second line without crowding the next node's label.
+
+**Sizing is viewport-relative, not a flat 360×(margin 120) like v1 shipped
+with.** The chart's wrapping div is `h-[min(70vh,640px)]` (floored at
+`min-h-[360px]`) instead of a fixed pixel height, and the left/right margins
+reserved for name labels scale off the container's own measured width (via
+a `ResizeObserver`, clamped 56–120px) instead of a flat 120px that was tuned
+for desktop and, measured against a phone's width instead, ate most of the
+screen.
+
+**On desktop, the Money Flow panel breaks out of the dashboard's `max-w-xl`
+column**, up to `max-w-5xl`, rendered in `Dashboard.tsx` as a sibling of that
+column rather than nested inside it — the header and `ViewToggle` row stay
+narrow, only the diagram widens. Budgets and List deliberately stay inside
+`max-w-xl`; a Sankey is the one view that benefits from the extra width to
+spread its columns out.
+
 ## Account menu
 
 The header's top-right corner is a single 44×44 initials avatar

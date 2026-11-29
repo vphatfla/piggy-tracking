@@ -422,34 +422,42 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
                   </li>
                 )}
               </ul>
-            ) : (
-              <div
-                className={`mt-1 overflow-hidden rounded-card bg-surface shadow-card transition-opacity duration-200 ease-out ${dim}`}
-              >
-                {(() => {
-                  const flow = buildMoneyFlowData(incomes, budgetRows, uncategorised, (c) =>
-                    categoryDisplayName(c, categoryOwnerLabel(c)),
-                  )
-                  return flow.nodes.length === 0 ? (
-                    <p className="px-4 py-10 text-center text-subheadline text-label-secondary">
-                      No money flow to show for {formatMonthLabel(month)}.
-                    </p>
-                  ) : (
-                    <Suspense
-                      fallback={
-                        <p className="px-4 py-24 text-center text-subheadline text-label-secondary">Loading…</p>
-                      }
-                    >
-                      <MoneyFlowChart data={flow} />
-                    </Suspense>
-                  )
-                })()}
-              </div>
-            )}
+            ) : null}
           </section>
 
           {error && <ErrorNotice>{error}</ErrorNotice>}
         </div>
+
+        {/* Money Flow breaks out of the max-w-xl column above it on wide
+            viewports — unlike Budgets/List, a Sankey benefits from the extra
+            horizontal room to spread its columns out, where the phone-shaped
+            single-column list/budget rows don't. Rendered as a sibling of
+            that column rather than nested inside it for exactly that reason;
+            the header and view toggle stay narrow, only the diagram widens. */}
+        {view === 'flow' && (
+          <div className="mx-auto mt-6 w-full max-w-xl px-4 sm:px-5 lg:max-w-5xl">
+            <div
+              className={`overflow-hidden rounded-card bg-surface shadow-card transition-opacity duration-200 ease-out ${dim}`}
+            >
+              {(() => {
+                const flow = buildMoneyFlowData(incomes, budgetRows, uncategorised, (c) =>
+                  categoryDisplayName(c, categoryOwnerLabel(c)),
+                )
+                return flow.nodes.length === 0 ? (
+                  <p className="px-4 py-10 text-center text-subheadline text-label-secondary">
+                    No money flow to show for {formatMonthLabel(month)}.
+                  </p>
+                ) : (
+                  <Suspense
+                    fallback={<p className="px-4 py-24 text-center text-subheadline text-label-secondary">Loading…</p>}
+                  >
+                    <MoneyFlowChart data={flow} />
+                  </Suspense>
+                )
+              })()}
+            </div>
+          </div>
+        )}
 
         {/* A global "new item" action, not tied to any on-screen row — the
             sheet rises to meet the tap regardless of scroll position, unlike
