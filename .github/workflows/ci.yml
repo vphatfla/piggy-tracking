@@ -152,6 +152,59 @@ jobs:
           kill "$server_pid" 2>/dev/null || true
           exit 1
 
+  backend-test:
+    name: Backend — unit + integration tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend
+
+    # Same image/health-check as backend-integration, above — a fresh
+    # container per run, so TEST_DATABASE_URL can just equal DATABASE_URL
+    # (there's no dev data on this instance to keep separate from, unlike
+    # the schema-splitting trick used locally; see backend/CLAUDE.md § Testing).
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: piggy
+          POSTGRES_PASSWORD: piggy_ci_password
+          POSTGRES_DB: piggy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U piggy -d piggy"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://piggy:piggy_ci_password@localhost:5432/piggy?schema=public
+      TEST_DATABASE_URL: postgresql://piggy:piggy_ci_password@localhost:5432/piggy?schema=public
+      GOOGLE_CLIENT_ID: 000000000000-ci.apps.googleusercontent.com
+      JWT_ACCESS_SECRET: ci-only-access-secret-not-used-anywhere-real
+      JWT_REFRESH_SECRET: ci-only-refresh-secret-not-used-anywhere-real
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      - name: Test (migrates TEST_DATABASE_URL itself, see globalSetup.ts)
+        run: npm test
+
   backend-docker-build:
     name: Backend — Docker image builds
     runs-on: ubuntu-latest

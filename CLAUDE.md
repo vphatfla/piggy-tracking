@@ -50,7 +50,9 @@ daemon, run `colima start` (it takes ~1 min) — Docker Desktop is not installed
 All config is in the **repo-root `.env`**, read by both docker-compose and by
 host-run commands. There is no `backend/.env`. Keys: `POSTGRES_USER`,
 `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT`, `BACKEND_PORT`,
-`CORS_ORIGIN`, `DATABASE_URL`, plus the auth block: `GOOGLE_CLIENT_ID`,
+`CORS_ORIGIN`, `DATABASE_URL`, `TEST_DATABASE_URL` (a separate schema on the
+same instance, read by `npm test` in `backend/` — see `backend/CLAUDE.md` §
+Testing), plus the auth block: `GOOGLE_CLIENT_ID`,
 `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `ACCESS_TOKEN_EXPIRY`,
 `REFRESH_TOKEN_EXPIRY_DAYS`, and `INVITE_EXPIRY_MINUTES` for household
 sharing (a security parameter — see `docs/sharing.md`), plus `LOG_MAX_SIZE`,

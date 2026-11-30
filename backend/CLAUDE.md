@@ -545,6 +545,65 @@ for a human tailing a terminal.
   translation — see root `CLAUDE.md`'s Production section for what that means
   for prod.
 
+## Testing
+
+`npm test` runs **Vitest** (`vitest run`); `npm run test:watch` for the watch
+loop. Chosen over Jest specifically because this repo's relative imports carry
+explicit `.ts` extensions under native ESM (`"module": "NodeNext"`, the same
+Prisma-7-driven convention noted above) — Vitest resolves that without extra
+config, where Jest needs `ts-jest`/babel to match.
+
+Two layers, not one:
+
+- **Pure unit tests** for DB-free logic — `src/http.test.ts`,
+  `src/recurring.test.ts`, `src/sharing.test.ts` — colocated next to the file
+  they cover, same as everywhere else in this repo (no separate `tests/` tree).
+- **Integration tests** that call the real `createApp()` Express app through
+  **Supertest**, against a **real** Postgres — `src/routes/categories.test.ts`,
+  `src/routes/transactions.test.ts`. Mocking Prisma was deliberately rejected:
+  it would fight the `@prisma/adapter-pg` driver-adapter wiring in
+  `src/prisma.ts` for no real benefit, and this repo's own culture already
+  prefers exercising real behaviour (`backend-integration` in `ci.yml`, and
+  the root `CLAUDE.md`'s "Definition of done").
+
+**The test database is a separate Postgres *schema*, not a separate
+container** — `TEST_DATABASE_URL` (see root `CLAUDE.md`'s Config section and
+`.env.example`), pointed at the same `db` compose service with
+`?schema=test` instead of `?schema=public`, so local dev data is never at
+risk and nothing new needs adding to `docker-compose.yml`.
+
+Route handlers import the `prisma` singleton from `src/prisma.ts` directly —
+there is no dependency injection, and this does not add any to get tests
+working. Instead, `src/test/setupEnv.ts` (Vitest's `setupFiles`, wired in
+`vitest.config.ts`) sets `process.env.DATABASE_URL = TEST_DATABASE_URL`
+**before any test file's imports resolve** — `env.ts`'s module-level
+`required('DATABASE_URL')` and `prisma.ts`'s module-level `new PrismaPg(...)`
+both read it fresh from `process.env` on that first import, so every route
+test transparently talks to the test schema with zero production code
+changes. (`env.ts`'s own `dotenv.config()` never overrides an already-set
+`process.env` value, which is what lets `setupEnv.ts` win.) `setupEnv.ts` also
+fills in test-only `GOOGLE_CLIENT_ID`/`JWT_ACCESS_SECRET`/`JWT_REFRESH_SECRET`
+so `env.ts`'s boot-time validation passes without real secrets.
+
+`src/test/globalSetup.ts` (Vitest's `globalSetup`) runs `prisma migrate
+deploy` against `TEST_DATABASE_URL` once before the whole suite, so the
+`test` schema is created and current — the same step `ci.yml`'s
+`backend-integration` job runs, just against a different schema.
+
+`src/test/helpers.ts`'s `createTestUser()` is how integration tests get an
+authenticated caller: it inserts a `User` with a unique `test-<uuid>@...`
+email and mints a bearer token directly with `signAccessToken` from
+`src/auth/tokens.ts` — no Google OAuth round trip needed in a test. Its
+`cleanup()` deletes that `User`, which — per the referential-behaviour table
+above — cascades to `Receipt`, `Transaction`, `Income`, `RefreshToken`, and
+(via `Category`) `Budget`, so an `afterEach` calling it leaves no trace of
+whatever the test created. Distinct random emails per call make tests safe
+to run concurrently.
+
+CI runs these in their own job, `backend-test`, against a fresh
+service-container Postgres (mirroring `backend-integration`'s, but running
+`npm test` instead of booting the server) — see `ci.yml`.
+
 ## Docker
 
 `Dockerfile` is 3-stage: `deps` (full `npm ci`) → `build` (`prisma generate` +
