@@ -5,3 +5,11 @@ src/generated
 *.log
 Dockerfile
 .dockerignore
+
+# Tests never belong in the image. tsconfig.json already keeps them out of
+# dist/; this covers the runtime stage's `COPY src ./src` (which exists so
+# `prisma db seed` can run prisma/seed.ts through tsx).
+src/test
+src/**/*.test.ts
+vitest.config.ts
+tsconfig.test.json

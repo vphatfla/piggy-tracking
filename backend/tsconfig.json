@@ -21,5 +21,12 @@
     "sourceMap": true,
     "declaration": false
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts"],
+  // Tests live under src/ (colocated, as everywhere else in this repo) but must
+  // never reach `dist/` — the Dockerfile copies both dist/ and src/ into the
+  // runtime stage, where vitest/supertest are deliberately absent. So this, the
+  // config `npm run build` and the Dockerfile's bare `npx tsc` use, excludes
+  // them. `tsconfig.test.json` adds them back for typechecking only; run both
+  // halves with `npm run typecheck`.
+  "exclude": ["src/**/*.test.ts", "src/test/**"]
 }

@@ -1,0 +1,15 @@
+{
+  // Typecheck-only companion to tsconfig.json, which excludes tests so they
+  // stay out of `dist/`. This adds them back — plus vitest.config.ts, which
+  // sits outside src/ and would otherwise never be typechecked at all.
+  // Never emits: `npm run typecheck` runs it with --noEmit.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // vitest.config.ts sits above src/, which trips TS6059 against the
+    // inherited `rootDir` even under --noEmit. Widening it is safe precisely
+    // because this config never emits — rootDir only shapes output layout.
+    "rootDir": "."
+  },
+  "include": ["src/**/*.ts", "vitest.config.ts"],
+  "exclude": []
+}

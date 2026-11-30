@@ -50,7 +50,9 @@ daemon, run `colima start` (it takes ~1 min) — Docker Desktop is not installed
 All config is in the **repo-root `.env`**, read by both docker-compose and by
 host-run commands. There is no `backend/.env`. Keys: `POSTGRES_USER`,
 `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT`, `BACKEND_PORT`,
-`CORS_ORIGIN`, `DATABASE_URL`, plus the auth block: `GOOGLE_CLIENT_ID`,
+`CORS_ORIGIN`, `DATABASE_URL`, `TEST_DATABASE_URL` (a separate schema on the
+same instance, read by `npm test` in `backend/` — see `backend/CLAUDE.md` §
+Testing), plus the auth block: `GOOGLE_CLIENT_ID`,
 `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `ACCESS_TOKEN_EXPIRY`,
 `REFRESH_TOKEN_EXPIRY_DAYS`, and `INVITE_EXPIRY_MINUTES` for household
 sharing (a security parameter — see `docs/sharing.md`), plus `LOG_MAX_SIZE`,
@@ -275,11 +277,21 @@ Details — rotation, the cookie flags, reuse detection — live in `backend/CLA
 This repo is verified by actually running things, not by assuming. Before
 claiming a change works:
 
-1. `cd backend && npx tsc --noEmit`
-2. `docker compose up --build -d backend` and check `docker compose logs backend`
-3. `curl` the affected endpoints and confirm status codes and bodies
-4. `cd frontend && npm run build` if you touched the frontend
-5. For schema changes, also run the migration + seed and check the data in `psql`
+1. `cd backend && npm run typecheck` (both tsconfigs — a bare `tsc --noEmit`
+   skips the test files; see `backend/CLAUDE.md` § Testing)
+2. `cd backend && npm test` — the Vitest suite, against a real Postgres test
+   schema. Needs `docker compose up -d db`
+3. `docker compose up --build -d backend` and check `docker compose logs backend`
+4. `curl` the affected endpoints and confirm status codes and bodies
+5. `cd frontend && npm run build` if you touched the frontend
+6. For schema changes, also run the migration + seed and check the data in `psql`
+
+A change to backend behaviour that the suite does not cover should come with a
+test. The suite deliberately pins the rules this file and `backend/CLAUDE.md`
+call easy to break — the auth boundary, cross-user write scoping, budget
+inheritance, recurring-generation idempotency, PATCH's absent-vs-null
+semantics — so that changing them is a visible decision rather than an
+accident.
 
 A full clean-slate check is `docker compose down -v && docker compose up --build`,
 which replays every migration from an empty database.
