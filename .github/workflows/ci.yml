@@ -77,8 +77,11 @@ jobs:
       - name: Generate Prisma Client
         run: npx prisma generate
 
+      # Both halves: the build config (which excludes tests so they stay out
+      # of dist/) and tsconfig.test.json, which adds the test files and
+      # vitest.config.ts back for typechecking only.
       - name: Typecheck
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
   backend-integration:
     name: Backend — migrate, seed, boot, health check

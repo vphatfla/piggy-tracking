@@ -13,8 +13,14 @@ npm start                # node dist/index.js
 npm run migrate:dev      # create + apply a migration after editing the schema
 npm run migrate:deploy   # apply pending migrations (what the container runs)
 npm run seed             # prisma db seed → prisma/seed.ts
-npx tsc --noEmit         # typecheck; run this before claiming anything works
+npm test                 # vitest run; needs Postgres up. See § Testing
+npm run test:watch       # the same suite, in watch mode
+npm run typecheck        # BOTH tsconfigs — prefer this over a bare tsc --noEmit
 ```
+
+`npm run typecheck` rather than `npx tsc --noEmit`: the base config excludes
+tests so they stay out of `dist/`, so a bare `tsc --noEmit` silently skips
+every test file. See § Testing.
 
 Run them **inside the container** for anything that touches the containerised DB
 in its normal state: `docker compose exec backend npm run seed`.
@@ -559,12 +565,24 @@ Two layers, not one:
   `src/recurring.test.ts`, `src/sharing.test.ts` — colocated next to the file
   they cover, same as everywhere else in this repo (no separate `tests/` tree).
 - **Integration tests** that call the real `createApp()` Express app through
-  **Supertest**, against a **real** Postgres — `src/routes/categories.test.ts`,
-  `src/routes/transactions.test.ts`. Mocking Prisma was deliberately rejected:
-  it would fight the `@prisma/adapter-pg` driver-adapter wiring in
+  **Supertest**, against a **real** Postgres. Mocking Prisma was deliberately
+  rejected: it would fight the `@prisma/adapter-pg` driver-adapter wiring in
   `src/prisma.ts` for no real benefit, and this repo's own culture already
   prefers exercising real behaviour (`backend-integration` in `ci.yml`, and
   the root `CLAUDE.md`'s "Definition of done").
+
+What the integration specs exist to pin down — each one guards a rule this
+file or a `docs/*.md` flags as easy to break, so read the spec before
+changing the rule:
+
+| Spec | Rule it guards |
+|---|---|
+| `src/middleware/auth.test.ts` | Identity comes from the access token only. Every token failure — garbage, wrong secret, expired, malformed payload — returns the *same* 401 message, so the endpoint cannot be used to probe token state. Also that a supplied `?userId=`/body `userId` is ignored. |
+| `src/routes/crossUser.test.ts` | The `updateMany`/`deleteMany`-with-`userId`-in-WHERE scoping, on transactions, categories and budgets. Asserts the 404 **and** that the victim's row is unchanged — a regression here is silent cross-user tampering, not a visible error. |
+| `src/routes/budgets.test.ts` | Forward inheritance: `month` names the month a limit was *set* for, editing an inherited limit inserts rather than rewrites, a not-yet-started category is **absent not zero**, and `/exists` is month-independent. See `docs/budgets.md`. |
+| `src/recurring.integration.test.ts` | `ensureGenerated` is idempotent, never materializes a future month, stops at `endMonth`, and never regenerates an occurrence deleted by hand. Months are derived from `new Date()`, never hardcoded, so the suite cannot rot. |
+| `src/routes/transactionsPatch.test.ts` | PATCH's absent-vs-null split: omitted means "leave alone", explicit `null` means "detach", an empty patch is a 400, and a patched field gets the same validation a created one does. |
+| `src/routes/{categories,transactions}.test.ts` | Find-or-create with case-insensitive matching, per-user scoping, range filtering, the money-as-string contract, and the delete asymmetry (a category's transactions survive, its budgets cascade). |
 
 **The test database is a separate Postgres *schema*, not a separate
 container** — `TEST_DATABASE_URL` (see root `CLAUDE.md`'s Config section and
@@ -590,19 +608,57 @@ deploy` against `TEST_DATABASE_URL` once before the whole suite, so the
 `test` schema is created and current — the same step `ci.yml`'s
 `backend-integration` job runs, just against a different schema.
 
-`src/test/helpers.ts`'s `createTestUser()` is how integration tests get an
-authenticated caller: it inserts a `User` with a unique `test-<uuid>@...`
-email and mints a bearer token directly with `signAccessToken` from
-`src/auth/tokens.ts` — no Google OAuth round trip needed in a test. Its
-`cleanup()` deletes that `User`, which — per the referential-behaviour table
-above — cascades to `Receipt`, `Transaction`, `Income`, `RefreshToken`, and
-(via `Category`) `Budget`, so an `afterEach` calling it leaves no trace of
-whatever the test created. Distinct random emails per call make tests safe
-to run concurrently.
+**`useTestUsers()` in `src/test/helpers.ts` is how a spec gets authenticated
+callers.** Call it once at the top of a `describe`; the `newUser()` it returns
+creates a `User` with a unique `test-<uuid>@...` email, mints a bearer token
+directly with `signAccessToken` (`src/auth/tokens.ts` — no Google OAuth round
+trip needed), and registers teardown. Deleting the `User` cascades to
+`Receipt`, `Transaction`, `Income`, `RecurringTransaction`, `RefreshToken` and
+— via `Category` — `Budget`, per the referential-behaviour table above, so one
+delete per user clears everything that test created. Distinct random emails
+make specs safe to run in parallel workers, which they do.
 
-CI runs these in their own job, `backend-test`, against a fresh
+Three things about the harness that are deliberate:
+
+- **A test user has no categories.** A real sign-up creates the seven
+  `DEFAULT_CATEGORIES`, but that happens in `POST /api/auth/google`, which the
+  helper bypasses. Specs create exactly the categories they assert on. Moving
+  starter categories into the `User` create (or a DB default) would break the
+  specs that count them.
+- **Teardown uses `allSettled` with the reset in a `finally`.** One failed
+  delete must not strand the rest of the list: a stale entry carried into the
+  next test deletes an already-gone user and turns one real failure into a
+  cascade of misleading `P2025`s.
+- **The rate limiters are module-level in-process state.** The invite
+  (10/user/hr) and redeem (5/user/hr) limiters in `src/middleware/rateLimit.ts`
+  are *not* reset between tests, so a future shares/invites spec will see
+  counters persist across tests in the same worker and must reckon with file
+  order. Nothing exercises them today.
+
+**Two tsconfigs, and the reason matters.** Tests live under `src/`, but the
+`Dockerfile` copies both `dist/` and `src/` into the runtime stage, where
+`vitest`/`supertest` are deliberately absent. So `tsconfig.json` — the config
+`npm run build` and the Dockerfile's bare `npx tsc` use — **excludes**
+`src/**/*.test.ts` and `src/test/**`, and `.dockerignore` excludes them again
+for the `COPY src` path. That means a bare `tsc --noEmit` silently skips every
+test file, so `tsconfig.test.json` adds them back (plus `vitest.config.ts`,
+which sits outside `src/` and would otherwise never be typechecked at all).
+**Run `npm run typecheck`, which does both halves**; `ci.yml`'s
+`backend-typecheck` job does. `tsconfig.test.json` widens `rootDir` to `.`
+because `vitest.config.ts` sits above `src/` and trips TS6059 otherwise —
+safe only because that config never emits.
+
+`npm test` also runs `logger.ts`'s retention sweep on import, which can delete
+rotated files in `backend/logs/` older than `LOG_RETENTION_DAYS`. The sweep is
+non-recursive with an anchored filename regex, so anything fetched under
+`backend/logs/remote/` is untouched. Test traffic itself never reaches the log
+file: `setupEnv.ts` sets `LOG_LEVEL=silent`.
+
+CI runs the suite in its own job, `backend-test`, against a fresh
 service-container Postgres (mirroring `backend-integration`'s, but running
-`npm test` instead of booting the server) — see `ci.yml`.
+`npm test` instead of booting the server) — see `ci.yml`. There it points
+`TEST_DATABASE_URL` at `?schema=public`, since the container is thrown away and
+there is no dev data to stay clear of.
 
 ## Docker
 
