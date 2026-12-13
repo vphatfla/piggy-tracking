@@ -1,10 +1,12 @@
 import type { RefObject } from 'react'
 import type { Category, Merchant } from '../api'
 import type { AddStatus } from '../hooks/useDashboard'
+import { formatMonthLabel } from '../month'
 import { inputClasses } from '../ui'
 import { CategorySelect } from './CategorySelect'
 import { CloseIcon } from './icons'
 import { MerchantInput } from './MerchantInput'
+import { MonthField } from './MonthField'
 import { MoneyInput } from './MoneyInput'
 import { Sheet } from './Sheet'
 
@@ -211,22 +213,25 @@ export function AddTransactionSheet({
 
         {recurringType === 'RECURRING' && (
           <>
-            <div className="flex items-center gap-2">
-              <label htmlFor="recurring-end-month" className="shrink-0 text-footnote text-label-secondary">
+            <div className="flex items-start gap-2">
+              <span id="recurring-end-month-label" className="shrink-0 py-3 text-footnote text-label-secondary">
                 Ends
-              </label>
-              <input
+              </span>
+              {/* `min` is this entry's own spending month: an end before the
+                  start is a 400 from the backend, so the cells that would
+                  earn it are not tappable in the first place. */}
+              <MonthField
                 id="recurring-end-month"
-                type="month"
+                labelledBy="recurring-end-month-label"
                 value={recurringEndMonth}
-                onChange={(e) => setRecurringEndMonth(e.target.value)}
-                aria-label="Ends (optional)"
-                className={`${inputClasses} flex-1`}
+                onChange={setRecurringEndMonth}
+                min={date.slice(0, 7)}
+                clearable
               />
             </div>
             <p className="px-1 text-footnote text-label-tertiary">
               Posts on the {ordinal(new Date(date).getUTCDate())} of every month
-              {recurringEndMonth ? ` through ${recurringEndMonth}` : ', until ended'}.
+              {recurringEndMonth ? ` through ${formatMonthLabel(recurringEndMonth)}` : ', until ended'}.
             </p>
           </>
         )}

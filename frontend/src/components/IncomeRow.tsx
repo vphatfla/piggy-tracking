@@ -4,6 +4,7 @@ import { cents, formatMoney } from '../format'
 import { inputClasses } from '../ui'
 import { ChevronDown } from './icons'
 import { MoneyInput } from './MoneyInput'
+import { MonthField } from './MonthField'
 
 /** One income row: tap-to-expand, same idiom as TransactionRow. A RECURRING
  *  amount edit asks for the month it takes effect from — defaulting to the
@@ -113,27 +114,33 @@ export function IncomeRow({
             aria-label="Source"
             className={`${inputClasses} w-full`}
           />
-          <div className="flex items-center gap-2">
-            <MoneyInput
-              value={amount}
-              onChange={setAmount}
-              aria-label="Amount"
-              className={`${inputClasses} flex-1 tabular-nums`}
-            />
-            {income.type === 'RECURRING' && (
-              <input
-                type="month"
-                value={effectiveMonth}
-                onChange={(e) => setEffectiveMonth(e.target.value)}
-                aria-label="Effective from"
-                className={`${inputClasses} w-36`}
-              />
-            )}
-          </div>
+          <MoneyInput
+            value={amount}
+            onChange={setAmount}
+            aria-label="Amount"
+            className={`${inputClasses} w-full tabular-nums`}
+          />
+          {/* On its own line rather than beside the amount: MonthField expands
+              into a full-width grid, and the month no longer fits in a w-36
+              box. The label is visible now too — as a native month input it
+              had only an aria-label, so a sighted user had to guess. */}
           {income.type === 'RECURRING' && (
-            <p className="text-footnote text-label-tertiary">
-              A changed amount applies from the month above onward — earlier months keep what they showed.
-            </p>
+            <>
+              <div className="flex items-start gap-2">
+                <span id={`${panelId}-month-label`} className="shrink-0 py-3 text-footnote text-label-secondary">
+                  From
+                </span>
+                <MonthField
+                  id={`${panelId}-month`}
+                  labelledBy={`${panelId}-month-label`}
+                  value={effectiveMonth}
+                  onChange={setEffectiveMonth}
+                />
+              </div>
+              <p className="text-footnote text-label-tertiary">
+                A changed amount applies from the month above onward — earlier months keep what they showed.
+              </p>
+            </>
           )}
 
           {error && (
