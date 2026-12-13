@@ -84,6 +84,7 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
     setMerchant,
     merchants,
     onAcceptMerchant,
+    canAdd,
     amount,
     setAmount,
     date,
@@ -559,6 +560,7 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
           setMerchant={setMerchant}
           merchants={merchants}
           onAcceptMerchant={onAcceptMerchant}
+          canSubmit={canAdd}
           amount={amount}
           setAmount={setAmount}
           date={date}
