@@ -93,6 +93,16 @@ export default function MoneyFlowChart({ data }: { data: FlowData }) {
           // classes FlowNode already uses, duplicating the one source of truth.
           link={{ stroke: 'var(--color-label-tertiary)', strokeOpacity: 0.3, fill: 'none' }}
           nodePadding={24}
+          // Vertical order follows the `nodes` array instead of d3's
+          // crossing-minimising y-sort. That is the only lever recharts
+          // exposes for "pre-tax on top": with sort on, the Pre-tax node and
+          // its destinations get packed wherever the layout puts them. The
+          // cost is that the net side loses crossing-minimisation too, which
+          // is acceptable because sankeyCalc emits both columns in a
+          // deliberate order already (spend-descending, income in fetch
+          // order) — see the ordering comment there before reordering
+          // anything in it.
+          sort={false}
           margin={{ top: 16, right: sideMargin, bottom: 16, left: sideMargin }}
         >
           <Tooltip

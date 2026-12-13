@@ -81,6 +81,10 @@ export function useDashboard(session: Session) {
   const [incomes, setIncomes] = useState<Income[]>([])
   const [expandedIncome, setExpandedIncome] = useState(false)
   const [expandedIncomeId, setExpandedIncomeId] = useState<number | null>(null)
+  const [expandedPreTax, setExpandedPreTax] = useState(false)
+  // Same sentinel as expandedCategoryId's: the pre-tax Uncategorised bucket
+  // has no real category id to key on.
+  const [expandedPreTaxId, setExpandedPreTaxId] = useState<number | 'uncategorised' | null>(null)
   const [addingIncome, setAddingIncome] = useState(false)
   const [incomeError, setIncomeError] = useState<string | null>(null)
   // null means "no active share" — same sentinel the API itself returns, so
@@ -138,6 +142,9 @@ export function useDashboard(session: Session) {
   // for a transaction. Reset together with merchant/amount after a
   // successful add, same as every other add-form field.
   const [recurringType, setRecurringType] = useState<'ONE_TIME' | 'RECURRING'>('ONE_TIME')
+  /** The add form's pre-tax checkbox. Always starts off: a normal net
+   *  transaction is the default, and pre-tax is the opt-in case. */
+  const [addPreTax, setAddPreTax] = useState(false)
   const [recurringEndMonth, setRecurringEndMonth] = useState('')
   // Today per the *user's* clock — the server's today is a timezone guess.
   const [date, setDate] = useState(todayIso())
@@ -368,10 +375,12 @@ export function useDashboard(session: Session) {
   // Returns the row so the caller decides what to select — the add form and an
   // edit panel both create categories, but only one of them owns the add form's
   // selection.
-  async function onAddCategory(name: string) {
+  async function onAddCategory(name: string, preTax = false) {
     // Find-or-create: an existing name (in any case) comes back as itself, so
-    // this both creates and selects without a second round trip.
-    const category = await createCategory(accessToken, name)
+    // this both creates and selects without a second round trip. A name that
+    // already exists on the *other* side of the pre-tax line is a 409, which
+    // CategorySelect surfaces — see createCategory.
+    const category = await createCategory(accessToken, name, preTax)
     setCategories((cs) =>
       cs.some((c) => c.id === category.id)
         ? cs
@@ -479,6 +488,10 @@ export function useDashboard(session: Session) {
       setAmount('')
       setRecurringType('ONE_TIME')
       setRecurringEndMonth('')
+      // Unlike the category, this does reset. "A normal net transaction" is
+      // the default the box exists to opt out of, so leaving it checked would
+      // make the next entry pre-tax by inheritance rather than by intent.
+      setAddPreTax(false)
       // The category's *value* is deliberately not reset: consecutive entries
       // are usually the same kind of spending, and re-picking every time is the
       // friction that makes people stop logging. The sheet closes now, but the
@@ -583,9 +596,14 @@ export function useDashboard(session: Session) {
   //
   // `null` means the Uncategorised bucket, not literally "categoryId IS NULL" —
   // see hasBudgetRow. It is only ever called that way for that bucket.
-  function transactionsForCategory(categoryId: number | null) {
+  //
+  // `preTax` picks which of the two lists to drill into. It is not a cosmetic
+  // filter: the Budgets breakdown's rows are net-only and the Pre-tax card's
+  // are pre-tax-only, so a drill-down scanning the unfiltered list would show
+  // rows its own parent row never counted.
+  function transactionsForCategory(categoryId: number | null, preTax = false) {
     return sortTransactions(
-      transactions.filter((t) =>
+      (preTax ? preTaxTransactions : netTransactions).filter((t) =>
         categoryId === null ? !hasBudgetRow(t.categoryId) : t.categoryId === categoryId,
       ),
       { key: 'date', dir: 'desc' },
@@ -661,6 +679,16 @@ export function useDashboard(session: Session) {
     setExpandedIncomeId((cur) => (cur === id ? null : id))
   }
 
+  // Same pair as the income card's, for the Pre-tax card.
+  function onTogglePreTax() {
+    setExpandedPreTax((e) => !e)
+    setExpandedPreTaxId(null)
+  }
+
+  function onTogglePreTaxRow(id: number | 'uncategorised') {
+    setExpandedPreTaxId((cur) => (cur === id ? null : id))
+  }
+
   function onSortPress(key: SortKey) {
     // Pressing the inactive chip switches field; pressing the active one flips
     // direction.
@@ -692,13 +720,23 @@ export function useDashboard(session: Session) {
   // memory — no extra column, no extra request.
   // Plain function, not useMemo: it scans a handful of rows, and memoising it
   // costs more than it saves.
+  //
+  // Every branch checks against `addCategoryOptions`, not `categories`: the
+  // pre-tax checkbox narrows the picker to one side of the line, so a
+  // selection held over from the other side has to fall through to the next
+  // branch rather than naming an option that is no longer on offer. That is
+  // also what makes toggling the checkbox self-correcting — the id is simply
+  // re-derived, with no effect watching for the change.
+  const addCategoryOptions = categories.filter((c) => c.preTax === addPreTax)
   const selectedCategory = ((): number | null => {
-    if (categoryChoice !== null && categories.some((c) => c.id === categoryChoice.id)) {
+    if (categoryChoice !== null && addCategoryOptions.some((c) => c.id === categoryChoice.id)) {
       return categoryChoice.id
     }
-    const lastUsed = transactions.find((t) => t.categoryId !== null)?.categoryId
-    if (lastUsed !== undefined && categories.some((c) => c.id === lastUsed)) return lastUsed
-    return categories[0]?.id ?? null
+    const lastUsed = transactions.find(
+      (t) => t.categoryId !== null && addCategoryOptions.some((c) => c.id === t.categoryId),
+    )?.categoryId
+    if (lastUsed !== undefined) return lastUsed
+    return addCategoryOptions[0]?.id ?? null
   })()
 
   // Who writes land on, and — only while the share shows both members' sets —
@@ -714,11 +752,26 @@ export function useDashboard(session: Session) {
       : null
   const categoryOwnerLabel = (c: Category) => ownerLabels?.get(c.userId) ?? null
 
-  const spent = spendByCategory(transactions)
+  // **The one place the pre-tax filter lives.** A pre-tax row is money that
+  // never passed through the take-home figure Income records, so it must be
+  // absent from every net number on this screen — the month total, the
+  // transaction count, the per-category spend, and the Sankey's hub. Deriving
+  // both lists once and having every aggregate below read from them is what
+  // stops the next aggregate someone adds from quietly counting it.
+  const netTransactions = transactions.filter((t) => !t.preTax)
+  const preTaxTransactions = transactions.filter((t) => t.preTax)
+
+  const spent = spendByCategory(netTransactions)
   // Shown for a category with a limit or with spending — one with neither is
   // noise in a month it played no part in. Ordered by spend, because the
   // question this list answers is where the money went.
+  //
+  // Pre-tax categories are excluded outright: they take no limit (the server
+  // 400s on one) and their spending is not scored against take-home, so a row
+  // here would read as a category that saw no money. The Pre-tax card is where
+  // they appear instead.
   const budgetRows = categories
+    .filter((c) => !c.preTax)
     .map((c) => ({ category: c, spent: spent.get(c.id) ?? 0, budget: budgets.find((b) => b.categoryId === c.id) }))
     .filter((r) => r.spent > 0 || r.budget)
     .sort((a, b) => b.spent - a.spent || a.category.name.localeCompare(b.category.name))
@@ -730,8 +783,26 @@ export function useDashboard(session: Session) {
     if (!hasBudgetRow(categoryId)) uncategorised += amount
   }
 
+  // The Pre-tax card's own breakdown — budgetRows' shape minus the limit,
+  // deliberately built the same way so the two cannot drift. Its Uncategorised
+  // bucket is load-bearing for the reason budgetCalc.ts documents: a pre-tax
+  // row whose category was deleted keeps `preTax: true` but loses its
+  // `categoryId`, and dropping it would make these rows stop summing to the
+  // card's own total.
+  const preTaxSpent = spendByCategory(preTaxTransactions)
+  const preTaxRows = categories
+    .filter((c) => c.preTax)
+    .map((c) => ({ category: c, spent: preTaxSpent.get(c.id) ?? 0 }))
+    .filter((r) => r.spent > 0)
+    .sort((a, b) => b.spent - a.spent || a.category.name.localeCompare(b.category.name))
+  let preTaxUncategorised = 0
+  for (const [categoryId, amount] of preTaxSpent) {
+    if (!hasBudgetRow(categoryId)) preTaxUncategorised += amount
+  }
+
   const receiptFor = (id: number | null) => receipts.find((r) => r.id === id)
-  const total = sumMoney(transactions.map((t) => t.amount))
+  const total = sumMoney(netTransactions.map((t) => t.amount))
+  const preTaxTotal = sumMoney(preTaxTransactions.map((t) => t.amount))
   // Both owners' rows summed — this is the one place Income is combined, and
   // it is display arithmetic only: the rows behind it stay separate and
   // attributed, nothing is merged server-side.
@@ -768,6 +839,13 @@ export function useDashboard(session: Session) {
     onToggleIncome,
     expandedIncomeId,
     onToggleIncomeRow,
+    preTaxTotal,
+    preTaxRows,
+    preTaxUncategorised,
+    expandedPreTax,
+    onTogglePreTax,
+    expandedPreTaxId,
+    onTogglePreTaxRow,
     addingIncome,
     setAddingIncome,
     incomeError,
@@ -813,6 +891,9 @@ export function useDashboard(session: Session) {
     setDate,
     recurringType,
     setRecurringType,
+    addPreTax,
+    setAddPreTax,
+    addCategoryOptions,
     recurringEndMonth,
     setRecurringEndMonth,
     selectedCategory,

@@ -43,6 +43,8 @@ export function AddTransactionSheet({
   setRecurringType,
   recurringEndMonth,
   setRecurringEndMonth,
+  preTax,
+  setPreTax,
   categories,
   selectedCategory,
   setCategoryId,
@@ -72,6 +74,16 @@ export function AddTransactionSheet({
    *  on the wire (sent as null). */
   recurringEndMonth: string
   setRecurringEndMonth: (v: string) => void
+  /** Whether this entry comes out of *gross* pay rather than the take-home
+   *  figure Income records — a 401k contribution, an HSA. Always starts off:
+   *  an ordinary net transaction is the default this opts out of. A checkbox
+   *  rather than a second segmented control, since the sheet already carries
+   *  One-time/Recurring and this is a binary most entries never touch. */
+  preTax: boolean
+  setPreTax: (v: boolean) => void
+  /** Already narrowed to the side `preTax` is on — see `addCategoryOptions`
+   *  in useDashboard.ts. Filtering happens there rather than in
+   *  `CategorySelect` so that component's merge-by-name logic is untouched. */
   categories: Category[]
   selectedCategory: number | null
   setCategoryId: (id: number) => void
@@ -110,6 +122,22 @@ export function AddTransactionSheet({
           onChange={setCategoryId}
           onCreate={onAddCategory}
         />
+        {/* Directly under the picker it narrows, so the cause and the effect
+            are adjacent: checking this swaps the list to pre-tax categories,
+            and with none yet the only option left is "+ New category…", which
+            is the correct first-run path. */}
+        <label className="flex min-h-11 cursor-pointer items-center gap-2.5 px-1">
+          <input
+            type="checkbox"
+            checked={preTax}
+            onChange={(e) => setPreTax(e.target.checked)}
+            className="size-5 shrink-0 accent-accent focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          />
+          <span className="text-subheadline text-label">
+            Pre-tax
+            <span className="text-label-secondary"> — comes out before take-home pay</span>
+          </span>
+        </label>
         <div className="flex items-center gap-2">
           <input
             type="date"

@@ -515,6 +515,17 @@ who wants the full sortable list.
 The section under the month total does two jobs at once: it is the per-category
 breakdown of the month, and it is where limits are set.
 
+**Pre-tax rows are excluded from every net figure, and `useDashboard` is the
+one place that filter lives.** `netTransactions` and `preTaxTransactions` are
+derived once; the month total, the transaction count, `spendByCategory`,
+`budgetRows` and the Sankey all read from one of them, never from the raw
+list. That is the whole mitigation for the flag's real cost — a flag on a
+transaction means every future aggregate has to remember to filter, and the
+one that forgets fails *silently*. Add an aggregate here, not against
+`transactions`. (`transactionsForCategory` takes a `preTax` argument for the
+same reason: a drill-down scanning the unfiltered list would show rows its own
+parent row never counted.) `docs/income.md` has the reasoning.
+
 **Spending per category is computed in the client**, by `spendByCategory` over
 the month's transactions, which are already in memory — aggregating one bounded
 month on the server would be a round trip for nothing. **Move it to
@@ -636,6 +647,42 @@ telling entities apart, the Budgets view already owns the status signal.
 Uncategorised stays `fill-label-tertiary` (a sentinel, not a real category —
 see `budgetCalc.ts`); the hub and Savings stay `fill-success`.
 
+**Pre-tax deductions bypass the hub, and sit above everything net.** A
+`Pre-tax` source node links straight to its destination categories, skipping
+the hub's column entirely — that money was earned and committed without ever
+passing through take-home, so routing it through the pool everything else is
+spent out of would re-merge exactly what the flag exists to separate. It
+cannot hang off an income source either (those carry *net* amounts, and with
+two of them nothing knows which paycheck a deduction came out of), and there
+is no "Gross" node to hang it off, because gross is genuinely unknown here —
+withheld tax is missing, so net + pre-tax is not it. The flow conserves
+exactly and never touches the hub, so it does not worsen the imbalance below.
+
+recharts lays the skipped column out by itself: a node with no incoming links
+sits at depth 0, and `align: 'justify'` (its default) pushes any node with no
+outgoing links to the last column.
+
+Three rules this adds, each easy to break:
+
+- **`MoneyFlowChart` passes `sort={false}`, so `sankeyCalc`'s node emission
+  order *is* each column's vertical order.** That is the only lever recharts
+  exposes for "pre-tax on top"; with sort on, d3 packs it wherever its
+  crossing-minimisation lands. The cost is that the net side loses that
+  minimisation too — acceptable because both columns are already emitted in a
+  deliberate order (spend-descending, income in fetch order). Read the
+  ordering comment in `sankeyCalc.ts` before reordering anything there.
+- **Pre-tax destinations share one palette counter with the net spend
+  categories**, unlike the income-vs-spend split above — they land in the
+  *same* terminal column, so giving each its own pass from the top put
+  "Pre-tax Retirement" and the largest spend category in identical red side by
+  side. The `Pre-tax` node itself takes a fixed `fill-label-secondary`: like
+  the hub, it is structure, not one of the entities the palette tells apart.
+- **The hub is conditional.** A month with deductions and nothing else has
+  nothing flowing into or out of one, and an empty hub lays out as a dangling
+  zero-value node. `Savings` is net income minus *net* spend only — a 401k is
+  savings in life, but it is already its own terminal flow, and counting it
+  twice would show the same money twice.
+
 **Known v1 limitation**: if spend exceeds income, the category links simply
 sum to more than the hub's inflow — recharts/d3-sankey lays out whatever
 values it's given and does not enforce flow conservation. There is no
@@ -677,6 +724,48 @@ column rather than nested inside it — the header and `ViewToggle` row stay
 narrow, only the diagram widens. Budgets and List deliberately stay inside
 `max-w-xl`; a Sankey is the one view that benefits from the extra width to
 spread its columns out.
+
+## The Pre-tax card
+
+Money committed out of *gross* pay — a 401k, an HSA — sits in its own
+tap-to-expand card below the Income card, never as a row inside it: the
+Income figure is **net** and never contained this money. Hidden entirely at
+zero, unlike Income which always renders, because a household with no
+deductions should never meet the concept.
+
+Expanded, it is a per-category breakdown reusing `BudgetRow` (with
+`limitNote={null}` — a pre-tax category *cannot* take a limit, so the default
+"No limit set" would offer something that is not on the table) drilling down
+into `TransactionRow`, so editing, deleting and the recurring-scope choice all
+work here with no code of their own. Its Uncategorised bucket is load-bearing
+for the reason `budgetCalc.ts` documents, inverted: a pre-tax row whose
+category was deleted keeps its flag but loses its id, and dropping it would
+make these rows stop summing to the card's own figure.
+
+**The Budgets breakdown stays net-only** — this card *is* the pre-tax group,
+and a second marked group among the budget rows would say the same thing
+twice.
+
+Two more touchpoints:
+
+- **`AddTransactionSheet` has a "Pre-tax" checkbox**, default off, directly
+  under the category select it narrows. A checkbox rather than a second
+  segmented control, since the sheet already carries One-time/Recurring and
+  this is a binary most entries never touch. Checking it swaps
+  `addCategoryOptions` to the pre-tax side; with none yet the only option left
+  is `+ New category…`, which is the correct first-run path. Every branch of
+  `selectedCategory` checks against that filtered list rather than
+  `categories`, which is what makes toggling the box self-correcting with no
+  effect watching for it.
+- **`CategorySelect` groups pre-tax options separately, but only when handed
+  both sides** — the add form hands over one at a time, so the label would be
+  noise there; an edit panel hands over everything, and there it is the only
+  thing telling the user which side re-filing a row would move it to. Its
+  merge-by-name key includes `preTax`: within one user the two sides can never
+  share a name (the API 409s), but across a share they can, and merging those
+  would file money on the wrong side.
+- **`TransactionRow` carries a `· Pre-tax` caption** beside `· Receipt` and
+  `· Recurring`. A row the month total excludes has to say so on its face.
 
 ## Account menu
 

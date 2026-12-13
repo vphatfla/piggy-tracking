@@ -73,6 +73,16 @@ Ten models. See `prisma/schema.prisma` for the authoritative definition.
   generated `ADD COLUMN ... NOT NULL` cannot run against a populated table, so it
   adds nullable, backfills from `receipt.date` where there is one and
   `createdAt::date` otherwise, then sets `NOT NULL`.
+
+  **`preTax` duplicates `Category.preTax`, and the duplication is
+  load-bearing.** `categoryId` is nullable so deleting a category cannot
+  delete the spending — and a pre-tax row that lost its flag with its label
+  would silently rejoin the month's net total as "Uncategorised" spending.
+  **It is never read from a request body**: `POST` derives it from the
+  resolved category, `PATCH` re-derives it whenever `categoryId` changes, and
+  `PATCH` deliberately leaves it alone when the category is cleared to `null`.
+  That makes "a transaction and its category agree" an invariant rather than a
+  check, and makes re-filing a row the one thing that ever moves the flag.
 - **Category** — a user-owned spending label, `@@unique([userId, name])`. Scoped
   per user, so two people naming the same thing differently never have to be
   reconciled; nothing in this app reads across users, and a global taxonomy
@@ -83,6 +93,19 @@ Ten models. See `prisma/schema.prisma` for the authoritative definition.
   creation-time rule, while NULL is reserved for a row whose category was later
   deleted. Do not "fix" the column to `NOT NULL` — it would make deleting a
   category impossible without deleting the spending.
+
+  **`Category.preTax` says which side of the take-home line the category
+  sits on**, and a category is one side or the other — never both. `Income`
+  rows are *net*, so a 401k contribution or an HSA is money committed out of
+  gross that the income figure never contained. That is a product rule, not
+  storage convenience: one category holding both would have to be scored two
+  ways at once. "Retirement" and "Pre-tax Retirement" are therefore two rows,
+  which `@@unique([userId, name])` already keeps distinct — and `POST`'s
+  find-or-create lookup stays keyed on the **name alone**, so asking for a
+  pre-tax category whose name a net one already holds is a 409 rather than a
+  second row the picker would show twice. **It is not patchable**: flipping it
+  would retroactively reclassify every transaction already filed here. Full
+  reasoning in `docs/income.md`.
 
   **Category deliberately has no `budget` column.** A single limit per category
   is retroactive: raising the groceries cap in June would silently re-score
@@ -122,6 +145,13 @@ Ten models. See `prisma/schema.prisma` for the authoritative definition.
   count is one per category per time the user changed their mind. Revisit only
   if that stops being tiny. The full design record, including what was
   considered and rejected, is `docs/budgets.md`.
+
+  **A pre-tax category cannot have a limit**: `PUT` answers 400. A limit caps
+  spending out of take-home, and that money never was — such a category's
+  spend is excluded from the budget arithmetic entirely, so the row would be a
+  limit nothing could score against. It still appears in the frontend's budget
+  editor (name field and delete button, no limit input), because that editor
+  is the app's only place to rename or delete a category.
 
   **`GET /api/budgets/exists`** answers "has this user ever set a budget, at
   all" — independent of which month is asked about, unlike `GET /?month=`,
@@ -245,6 +275,10 @@ Ten models. See `prisma/schema.prisma` for the authoritative definition.
   Income's closed-range, forward-only-edit shape, but **`endMonth` may be
   set at creation** — a lease or a financed purchase usually has a known
   end date up front, where an income source usually doesn't.
+  `preTax` is the series' copy of the category's flag, stamped onto every
+  occurrence `ensureGenerated` materializes — **the easiest line in that
+  feature to forget**, since missing it leaves only the first month pre-tax
+  while every generated month after it counts as take-home spending.
   `generatedThroughMonth` bounds generation to never get ahead of the real
   calendar month and lets the sweep skip already-generated months instead
   of rescanning a series' whole history on every request. Full design
@@ -582,7 +616,7 @@ changing the rule:
 | `src/routes/budgets.test.ts` | Forward inheritance: `month` names the month a limit was *set* for, editing an inherited limit inserts rather than rewrites, a not-yet-started category is **absent not zero**, and `/exists` is month-independent. See `docs/budgets.md`. |
 | `src/recurring.integration.test.ts` | `ensureGenerated` is idempotent, never materializes a future month, stops at `endMonth`, and never regenerates an occurrence deleted by hand. Months are derived from `new Date()`, never hardcoded, so the suite cannot rot. |
 | `src/routes/transactionsPatch.test.ts` | PATCH's absent-vs-null split: omitted means "leave alone", explicit `null` means "detach", an empty patch is a 400, and a patched field gets the same validation a created one does. |
-| `src/routes/{categories,transactions}.test.ts` | Find-or-create with case-insensitive matching, per-user scoping, range filtering, the money-as-string contract, and the delete asymmetry (a category's transactions survive, its budgets cascade). |
+| `src/routes/{categories,transactions}.test.ts` | Find-or-create with case-insensitive matching, per-user scoping, range filtering, the money-as-string contract, and the delete asymmetry (a category's transactions survive, its budgets cascade). Also the pre-tax rules: a cross-side name collision 409s, `preTax` is not patchable, `POST` derives it from the category and ignores a body-supplied one, and clearing a category does **not** clear the flag. |
 
 **The test database is a separate Postgres *schema*, not a separate
 container** — `TEST_DATABASE_URL` (see root `CLAUDE.md`'s Config section and

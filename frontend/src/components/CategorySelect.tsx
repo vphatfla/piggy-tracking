@@ -34,20 +34,33 @@ export function CategorySelect({
   // budget owner's copy, since that's what "+ New category" always resolves
   // to from here on. Unshared or showing one member's set, every name-group
   // has exactly one row, so this is a no-op.
+  //
+  // `preTax` is part of the key, not just the name. Within one user the two
+  // sides can never share a name (POST /api/categories 409s), but across a
+  // share they can — one member's net "Retirement" and the other's pre-tax
+  // one — and merging those would file money on the wrong side of the line.
   const byName = new Map<string, Category[]>()
   for (const c of categories) {
-    const key = c.name.toLowerCase()
+    const key = `${c.preTax ? 'pre' : 'net'}:${c.name.toLowerCase()}`
     byName.set(key, [...(byName.get(key) ?? []), c])
   }
   const merged = [...byName.values()].map(
     (group) => group.find((c) => c.id === value) ?? group.find((c) => c.userId === budgetOwnerId) ?? group[0],
   )
 
+  // Split pre-tax categories into their own labelled group — only when the
+  // list actually holds both sides. The add form hands over one side at a
+  // time (see `addCategoryOptions`), so there the label would be noise; an
+  // edit panel hands over everything, and there it is the only thing telling
+  // the user which side re-filing a row would move it to.
+  const mixed = merged.some((c) => c.preTax) && merged.some((c) => !c.preTax)
+
   // Only populated while a share shows both members' categories; otherwise
   // every label is null and the list stays flat, exactly as before.
   const groups = new Map<string, Category[]>()
   for (const c of merged) {
-    const label = labelFor(c) ?? ''
+    const owner = labelFor(c) ?? ''
+    const label = mixed && c.preTax ? (owner ? `Pre-tax · ${owner}` : 'Pre-tax') : owner
     groups.set(label, [...(groups.get(label) ?? []), c])
   }
 

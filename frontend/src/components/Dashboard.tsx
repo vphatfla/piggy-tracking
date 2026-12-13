@@ -101,6 +101,16 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
     error,
     budgetRows,
     uncategorised,
+    preTaxTotal,
+    preTaxRows,
+    preTaxUncategorised,
+    expandedPreTax,
+    onTogglePreTax,
+    expandedPreTaxId,
+    onTogglePreTaxRow,
+    addPreTax,
+    setAddPreTax,
+    addCategoryOptions,
     receiptFor,
     total,
     rows,
@@ -125,8 +135,8 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
 
   // Shared by both drill-down entry points (a real category and the
   // Uncategorised bucket) so the two never render differently.
-  function renderCategoryTransactions(categoryId: number | null) {
-    const categoryRows = transactionsForCategory(categoryId)
+  function renderCategoryTransactions(categoryId: number | null, preTax = false) {
+    const categoryRows = transactionsForCategory(categoryId, preTax)
     return (
       <ul>
         {categoryRows.map((t, i) => (
@@ -277,6 +287,75 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
                 </div>
               )}
             </div>
+
+            {/* Money committed out of *gross* pay — a 401k, an HSA — which the
+                Income figure above never contained, so it is deliberately not
+                a row inside that card. Hidden entirely at zero, unlike Income
+                which always shows: a household with no deductions should
+                never meet the concept.
+
+                The expanded breakdown is per-category and drills down the
+                same way a budget row does, reusing TransactionRow, so
+                editing, deleting and the recurring-scope choice all work here
+                with no code of their own. */}
+            {preTaxTotal > 0 && (
+              <div className={`mt-3 overflow-hidden rounded-card bg-surface shadow-card transition-opacity duration-200 ease-out ${dim}`}>
+                <button
+                  type="button"
+                  onClick={onTogglePreTax}
+                  aria-expanded={expandedPreTax}
+                  aria-controls="pre-tax-breakdown"
+                  className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-150 ease-out active:bg-surface-raised focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                >
+                  <span className="text-subheadline text-label-secondary">Pre-tax</span>
+                  <span className="flex items-center gap-2">
+                    <span className="text-headline tabular-nums text-label">{formatMoney(preTaxTotal)}</span>
+                    <span
+                      className={`text-label-tertiary transition-transform duration-200 ease-out ${expandedPreTax ? 'rotate-180' : ''}`}
+                    >
+                      <ChevronDown />
+                    </span>
+                  </span>
+                </button>
+                {expandedPreTax && (
+                  <div className="border-t border-separator">
+                    <ul id="pre-tax-breakdown">
+                      {preTaxRows.map((r, i) => (
+                        <BudgetRow
+                          key={r.category.id}
+                          name={categoryDisplayName(r.category, categoryOwnerLabel(r.category))}
+                          spent={r.spent}
+                          limit={null}
+                          limitNote={null}
+                          first={i === 0}
+                          expanded={expandedPreTaxId === r.category.id}
+                          onToggle={() => onTogglePreTaxRow(r.category.id)}
+                        >
+                          {renderCategoryTransactions(r.category.id, true)}
+                        </BudgetRow>
+                      ))}
+                      {/* Same load-bearing bucket the Budgets view has: a
+                          pre-tax row whose category was deleted keeps its
+                          flag but loses its id, and dropping it would make
+                          these rows stop summing to the figure above. */}
+                      {preTaxUncategorised > 0 && (
+                        <BudgetRow
+                          name="Uncategorised"
+                          spent={preTaxUncategorised}
+                          limit={null}
+                          limitNote={null}
+                          first={preTaxRows.length === 0}
+                          expanded={expandedPreTaxId === 'uncategorised'}
+                          onToggle={() => onTogglePreTaxRow('uncategorised')}
+                        >
+                          {renderCategoryTransactions(null, true)}
+                        </BudgetRow>
+                      )}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
           </header>
 
           <section>
@@ -440,8 +519,13 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
               className={`overflow-hidden rounded-card bg-surface shadow-card transition-opacity duration-200 ease-out ${dim}`}
             >
               {(() => {
-                const flow = buildMoneyFlowData(incomes, budgetRows, uncategorised, (c) =>
-                  categoryDisplayName(c, categoryOwnerLabel(c)),
+                const flow = buildMoneyFlowData(
+                  incomes,
+                  budgetRows,
+                  uncategorised,
+                  preTaxRows,
+                  preTaxUncategorised,
+                  (c) => categoryDisplayName(c, categoryOwnerLabel(c)),
                 )
                 return flow.nodes.length === 0 ? (
                   <p className="px-4 py-10 text-center text-subheadline text-label-secondary">
@@ -483,10 +567,12 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
           setRecurringType={setRecurringType}
           recurringEndMonth={recurringEndMonth}
           setRecurringEndMonth={setRecurringEndMonth}
-          categories={categories}
+          preTax={addPreTax}
+          setPreTax={setAddPreTax}
+          categories={addCategoryOptions}
           selectedCategory={selectedCategory}
           setCategoryId={setCategoryId}
-          onAddCategory={onAddCategory}
+          onAddCategory={(name) => onAddCategory(name, addPreTax)}
         />
 
         <AddStatusOverlay status={addStatus} />

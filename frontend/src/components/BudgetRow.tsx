@@ -16,6 +16,7 @@ export function BudgetRow({
   name,
   spent,
   limit,
+  limitNote,
   first,
   expanded,
   onToggle,
@@ -24,6 +25,11 @@ export function BudgetRow({
   name: string
   spent: number
   limit: number | null
+  /** What stands in for the bar when `limit` is null. Defaults to "No limit
+   *  set"; pass `null` to print nothing, which is what a pre-tax row does —
+   *  such a category *cannot* take a limit (the server 400s on one), so the
+   *  default wording would offer something that is not on the table. */
+  limitNote?: string | null
   first: boolean
   expanded: boolean
   onToggle: () => void
@@ -58,7 +64,11 @@ export function BudgetRow({
       </div>
 
       {limit === null ? (
-        <p className="mt-1 text-caption text-label-tertiary">No limit set</p>
+        (limitNote === undefined ? 'No limit set' : limitNote) && (
+          <p className="mt-1 text-caption text-label-tertiary">
+            {limitNote === undefined ? 'No limit set' : limitNote}
+          </p>
+        )
       ) : (
         <>
           {/* aria-hidden: the bar is a redraw of the numbers directly above it,

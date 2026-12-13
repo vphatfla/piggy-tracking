@@ -90,6 +90,10 @@ export async function ensureGenerated(userId: number): Promise<void> {
             merchantName: s.merchantName,
             amount: s.amount,
             categoryId: s.categoryId,
+            // Carried from the series onto every occurrence. Miss this and
+            // only the first month is pre-tax: every month generated here
+            // would quietly count as spending out of take-home.
+            preTax: s.preTax,
           },
         }),
       ),
