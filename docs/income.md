@@ -143,3 +143,111 @@ codebase follows — never a bare `findUnique` + `update`.
 - Deleted the share — confirmed the cascade removed the second user cleanly
   with no orphaned rows, and re-ran `docker compose down -v && up --build`
   to confirm the migration replays cleanly from empty.
+
+---
+
+# Pre-tax deductions — the other half of "income is net"
+
+Everything above rests on one fact that is easy to read past: **an `Income`
+row is net**. It is what landed in the user's account, not what their employer
+paid. The gap between the two — a 401k contribution, an HSA, pre-tax
+insurance — is money that was earned and committed without ever passing
+through that figure.
+
+Before this existed, there was nowhere to record it. Entering it as an
+ordinary transaction was silently wrong in four places at once, every one of
+which assumes "a transaction this month is spending out of net income":
+
+| Consumer | Failure |
+|---|---|
+| The month's `total` | Counts money the user never received. |
+| `spendByCategory` → a budget's `spent` | Scores a limit against money that was never take-home. |
+| The Money Flow hub | Spend links exceed the hub's inflow — routinely, not as an edge case. |
+| A future `GET /api/transactions/summary` | Must learn the same filter, or the two totals drift. |
+
+## The flag lives on the Category
+
+`Category.preTax`, and a category is one side or the other — never both.
+That is a product rule, not a storage convenience: a category holding a
+pre-tax 401k *and* a post-tax Roth contribution would have to be scored two
+ways at once, and every consumer above would need to split it. So
+"Retirement" and "Pre-tax Retirement" are two separate rows, which
+`@@unique([userId, name])` already keeps distinct.
+
+`POST /api/categories` enforces the naming half. Its find-or-create lookup
+stays keyed on the **name alone**, so asking for a pre-tax category whose
+name an existing net one already holds is a **409**, not a second row — a
+picker showing the same word twice with different meanings is exactly what
+the rule exists to prevent.
+
+`preTax` is **not patchable**. Flipping it would retroactively reclassify
+every transaction already filed under the category, moving historical money
+into or out of months that were already scored. `PATCH` answers 400.
+
+## …but the Transaction stores its own copy
+
+`Transaction.preTax` and `RecurringTransaction.preTax` duplicate it, and the
+duplication is load-bearing rather than lazy. `categoryId` is nullable
+precisely so deleting a category cannot delete the spending — and a pre-tax
+row that lost its flag along with its category would silently rejoin the
+month's net total as ordinary "Uncategorised" spending. It has to survive the
+label.
+
+**It is never read from a request body.** `POST /api/transactions` derives it
+from the resolved category; `PATCH` re-derives it whenever `categoryId`
+changes, and deliberately leaves it alone when the category is cleared to
+`null`. That turns "a transaction and its category agree" from a check
+somebody has to remember into an invariant — and re-filing a row between a
+net and a pre-tax category becomes the one way the flag ever moves, which is
+correct: that *is* the user saying which side the money belongs on.
+
+`ensureGenerated` (`src/recurring.ts`) stamps the series' flag onto every
+occurrence it materializes. **This is the easiest line in the feature to
+forget**: miss it and only the first month is pre-tax while every generated
+month after it quietly counts as take-home spending.
+
+## No budget limit
+
+`PUT /api/budgets` 400s on a pre-tax category. A limit caps spending out of
+take-home, and this money never was — such a category's spend is excluded
+from the budget arithmetic entirely, so a row there would be a limit nothing
+could ever score against.
+
+It still appears in `BudgetEditor`, with its name field and its delete
+button but no limit input. That editor is the app's only place to rename or
+delete a category, so leaving pre-tax ones out would strand them permanently.
+
+## Where it surfaces
+
+- **Its own card below Income**, hidden entirely at zero — a household with
+  no deductions should never meet the concept. Deliberately *not* a row
+  inside the Income card: the figure there never contained this money.
+- **Excluded from the Budgets breakdown**, which stays net-only. The card is
+  the pre-tax group; a second marked group among the budget rows would say
+  the same thing twice.
+- **Visible in List view** with a `· Pre-tax` caption, because a row the
+  month total excludes has to say so on its own face.
+- **Drawn in Money Flow as a flow that bypasses the hub** — see
+  `frontend/CLAUDE.md`'s Money Flow section for the topology and why there is
+  no "Gross" node to hang it off.
+
+## The one place the filter lives
+
+`useDashboard.ts` derives `netTransactions` and `preTaxTransactions` once, and
+every aggregate reads from one of them. That is the whole mitigation for the
+flag's real cost: a flag on a transaction means every future aggregate has to
+remember to filter, and the one that forgets fails silently rather than
+loudly. One place to get right beats four.
+
+## Checks that were run when it landed
+
+- `curl`: a pre-tax category whose name a net one already holds **409**s; a
+  distinct name **201**s; a transaction created under it comes back
+  `preTax: true` **even with `"preTax": false` in the body**; `PUT
+  /api/budgets` for it **400**s; `PATCH`ing `preTax` **400**s.
+- Drove recharts' own `computeData` with real flow data and confirmed the
+  layout, rather than assuming it: `Pre-tax` lands at depth 0 with `y=0`
+  (above both income sources) and its destination at the terminal depth with
+  `y=0` (above every net category and Savings), with the link spanning the
+  hub's column. Also confirmed a pre-tax-only month emits no hub node and no
+  link referencing one.

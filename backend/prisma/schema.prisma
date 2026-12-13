@@ -98,6 +98,18 @@ model Transaction {
   /// of Budget.categoryId's reasoning — most transactions aren't part of a
   /// series, and Postgres treats every NULL as distinct in a unique index.
   recurringTransactionId Int?
+  /// Mirrors `Category.preTax` at the moment this row was filed. Denormalized
+  /// on purpose, and the duplication is load-bearing rather than lazy: a
+  /// deleted category NULLs `categoryId`, and without its own copy a pre-tax
+  /// row would silently rejoin the month's net total as ordinary
+  /// "Uncategorised" spending — money the user never actually took home.
+  ///
+  /// Never written from a request body. `POST /api/transactions` derives it
+  /// from the resolved category, and `PATCH` re-derives it whenever
+  /// `categoryId` changes; re-filing across the boundary is the only way it
+  /// ever moves. That turns "a transaction and its category must agree" from
+  /// a check someone has to remember into an invariant.
+  preTax       Boolean  @default(false)
   createdAt    DateTime @default(now())
 
   user                 User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -124,6 +136,20 @@ model Category {
   id        Int      @id @default(autoincrement())
   userId    Int
   name      String
+  /// Whether spending filed here comes out of *gross* pay rather than the
+  /// take-home figure `Income` records — a 401k contribution, an HSA, pre-tax
+  /// insurance. The flag lives on the category, not only on the transaction,
+  /// because a category is one or the other and never both: "Retirement" and
+  /// "Pre-tax Retirement" are two separate rows, which @@unique([userId, name])
+  /// already keeps distinct.
+  ///
+  /// It is **not patchable**. Flipping it would retroactively reclassify every
+  /// transaction already filed here, moving historical money in or out of
+  /// months that were already scored. Renaming is the supported path.
+  ///
+  /// A pre-tax category takes no `Budget` row — see `PUT /api/budgets`. Limits
+  /// are caps on spending out of take-home, and this money never was.
+  preTax    Boolean  @default(false)
   createdAt DateTime @default(now())
 
   user                  User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -242,6 +268,11 @@ model RecurringTransaction {
   startMonth            String   @db.VarChar(7)
   endMonth              String?  @db.VarChar(7)
   generatedThroughMonth String   @db.VarChar(7)
+  /// The template's copy of `Category.preTax`, stamped onto every occurrence
+  /// `ensureGenerated()` materializes. Without it only the first month would
+  /// carry the flag and every later one would quietly count as take-home
+  /// spending — see `src/recurring.ts`.
+  preTax                Boolean  @default(false)
   createdAt             DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)

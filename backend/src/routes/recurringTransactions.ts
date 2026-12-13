@@ -60,7 +60,7 @@ recurringTransactionsRouter.post('/', async (req, res, next) => {
   try {
     const userId = authedUserId(req)
     const categoryId = requiredInt(req.body, 'categoryId')
-    await usableCategory(userId, categoryId)
+    const category = await usableCategory(userId, categoryId)
 
     const date = requiredDate(req.body, 'date')
     const merchantName = requiredString(req.body, 'merchantName')
@@ -79,11 +79,33 @@ recurringTransactionsRouter.post('/', async (req, res, next) => {
     // Returns both the series and its first occurrence — the frontend needs
     // the occurrence's own id (to scroll to / highlight it), not the series'.
     const { series, transaction } = await prisma.$transaction(async (tx) => {
+      // `preTax` is stamped on both: the series so `ensureGenerated` has it
+      // for every later month, the occurrence because it has to survive the
+      // category being deleted. Derived from the category, never from the
+      // body — see POST /api/transactions.
       const series = await tx.recurringTransaction.create({
-        data: { userId, merchantName, amount, categoryId, day, startMonth, endMonth, generatedThroughMonth: startMonth },
+        data: {
+          userId,
+          merchantName,
+          amount,
+          categoryId,
+          day,
+          startMonth,
+          endMonth,
+          generatedThroughMonth: startMonth,
+          preTax: category.preTax,
+        },
       })
       const transaction = await tx.transaction.create({
-        data: { userId, recurringTransactionId: series.id, date, merchantName, amount, categoryId },
+        data: {
+          userId,
+          recurringTransactionId: series.id,
+          date,
+          merchantName,
+          amount,
+          categoryId,
+          preTax: category.preTax,
+        },
         include: { category: { select: { name: true } }, user: { select: { firstName: true } } },
       })
       return { series, transaction }
@@ -147,8 +169,18 @@ recurringTransactionsRouter.patch('/:id', async (req, res, next) => {
       const amount = 'amount' in body ? requiredMoney(body, 'amount') : existing.amount
       if (amount.isNegative()) throw badRequest('amount must not be negative')
       let categoryId = existing.categoryId
+      // Carried forward unchanged unless the category moves. Clearing the
+      // category (null) deliberately leaves it alone, same as on
+      // PATCH /api/transactions: the stored flag exists to outlive the label.
+      let preTax = existing.preTax
       if ('categoryId' in body) {
-        categoryId = body.categoryId === null ? null : (await usableCategory(userId, requiredInt(body, 'categoryId'))).id
+        if (body.categoryId === null) {
+          categoryId = null
+        } else {
+          const category = await usableCategory(userId, requiredInt(body, 'categoryId'))
+          categoryId = category.id
+          preTax = category.preTax
+        }
       }
 
       const closedAt = monthBefore(effectiveMonth)
@@ -175,11 +207,12 @@ recurringTransactionsRouter.patch('/:id', async (req, res, next) => {
             day: existing.day,
             startMonth: effectiveMonth,
             generatedThroughMonth: reassignedThrough,
+            preTax,
           },
         })
         await tx.transaction.updateMany({
           where: { recurringTransactionId: existing.id, date: { gte: occurrenceDate(effectiveMonth, existing.day) } },
-          data: { recurringTransactionId: row.id, merchantName, amount, categoryId },
+          data: { recurringTransactionId: row.id, merchantName, amount, categoryId, preTax },
         })
         return row
       })

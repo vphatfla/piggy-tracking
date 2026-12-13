@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { HttpError, parseIdParam, requiredString } from '../http.ts'
+import { badRequest, HttpError, optionalBoolean, parseIdParam, requiredString } from '../http.ts'
 import { authedUserId, requireAuth } from '../middleware/auth.ts'
 import { prisma } from '../prisma.ts'
 import { budgetScope, effectiveBudgetOwnerId } from '../sharing.ts'
@@ -31,7 +31,7 @@ categoriesRouter.get('/', async (req, res, next) => {
   }
 })
 
-// POST /api/categories  { name }
+// POST /api/categories  { name, preTax? }
 //
 // Find-or-create, not create: typing "groceries" when "Groceries" already
 // exists should select the existing one, not fail with a 409 the user has no
@@ -42,20 +42,35 @@ categoriesRouter.get('/', async (req, res, next) => {
 // creates differing only in case could therefore both insert. For a
 // single-user app driven by a dropdown that is not worth defending against —
 // the fix, if it ever is, is a citext column rather than a lock.
+//
+// The lookup stays keyed on the **name alone**, deliberately not on
+// (name, preTax). A category is net or pre-tax and never both, so a name match
+// with the opposite flag is a real collision the user has to resolve by
+// choosing another name ("Pre-tax Retirement" beside "Retirement") — not a
+// second row the picker would show twice. @@unique([userId, name]) forbids
+// that row regardless; answering 409 here says *why* instead of leaking a
+// constraint name.
 categoriesRouter.post('/', async (req, res, next) => {
   try {
     const userId = await effectiveBudgetOwnerId(authedUserId(req))
     const name = requiredString(req.body, 'name')
+    const preTax = optionalBoolean(req.body, 'preTax') ?? false
 
     const existing = await prisma.category.findFirst({
       where: { userId, name: { equals: name, mode: 'insensitive' } },
     })
     if (existing) {
+      if (existing.preTax !== preTax) {
+        throw new HttpError(
+          409,
+          `You already have a ${existing.preTax ? 'pre-tax' : 'non-pre-tax'} category named "${existing.name}" — pick a different name`,
+        )
+      }
       res.json(existing)
       return
     }
 
-    const category = await prisma.category.create({ data: { userId, name } })
+    const category = await prisma.category.create({ data: { userId, name, preTax } })
     res.status(201).json(category)
   } catch (err) {
     next(err)
@@ -75,6 +90,14 @@ categoriesRouter.patch('/:id', async (req, res, next) => {
     const userId = await effectiveBudgetOwnerId(authedUserId(req))
     const id = parseIdParam(req.params.id)
     const name = requiredString(req.body, 'name')
+    // Refused rather than ignored. Flipping `preTax` would retroactively
+    // reclassify every transaction already filed here — moving historical
+    // money in or out of months that were already scored — and silently
+    // accepting the field would make that look like it worked. Renaming
+    // across the boundary is the supported path.
+    if ('preTax' in (req.body ?? {})) {
+      throw badRequest('preTax cannot be changed on an existing category')
+    }
 
     const clash = await prisma.category.findFirst({
       where: { userId, id: { not: id }, name: { equals: name, mode: 'insensitive' } },

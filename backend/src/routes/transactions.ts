@@ -156,6 +156,12 @@ transactionsRouter.post('/', async (req, res, next) => {
         merchantName: requiredString(req.body, 'merchantName'),
         amount: requiredMoney(req.body, 'amount'),
         categoryId,
+        // Derived from the category, never read from the body. A category is
+        // pre-tax or it is not, so trusting a caller-supplied flag would let
+        // the two disagree — and a pre-tax row filed under a net category
+        // disappears from both the net total and the pre-tax one. Deriving it
+        // makes "they agree" an invariant instead of a check.
+        preTax: category.preTax,
       },
       include: { user: { select: { firstName: true } } },
     })
@@ -175,7 +181,7 @@ transactionsRouter.post('/', async (req, res, next) => {
 export async function usableCategory(userId: number, categoryId: number) {
   const category = await prisma.category.findFirst({
     where: { id: categoryId, userId: { in: (await budgetScope(userId)).userIds } },
-    select: { id: true, name: true },
+    select: { id: true, name: true, preTax: true },
   })
   if (!category) throw new HttpError(404, `No category with id ${categoryId}`)
   return category
@@ -206,10 +212,20 @@ transactionsRouter.patch('/:id', async (req, res, next) => {
       // null clears the category — the column is nullable precisely so a row can
       // outlive its label. Checked against the share's canonical budget owner,
       // same reasoning as POST.
-      data.categoryId =
-        body.categoryId === null
-          ? null
-          : (await usableCategory(userId, requiredInt(body, 'categoryId'))).id
+      if (body.categoryId === null) {
+        data.categoryId = null
+        // `preTax` is deliberately left alone here. The whole reason it is
+        // stored rather than read through the relation is that it has to
+        // survive losing the category — clearing it along with `categoryId`
+        // would drop the row straight back into the net total.
+      } else {
+        const category = await usableCategory(userId, requiredInt(body, 'categoryId'))
+        data.categoryId = category.id
+        // Re-derived, so re-filing a row between a net and a pre-tax category
+        // is the one way its flag ever moves — which is correct, that *is* the
+        // user saying which side the money belongs on.
+        data.preTax = category.preTax
+      }
     }
 
     if ('receiptId' in body) {

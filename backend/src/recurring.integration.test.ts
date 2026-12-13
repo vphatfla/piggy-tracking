@@ -140,4 +140,140 @@ describe('recurring transaction generation', () => {
     expect(after).toHaveLength(rows.length - 1)
     expect(after.map((t: { date: string }) => t.date)).not.toContain(`${monthsBack(2)}-${DAY}`)
   })
+
+  it('stamps the series\' preTax onto every generated occurrence', async () => {
+    const { auth } = await newUser()
+    const category = await request(app)
+      .post('/api/categories')
+      .set('Authorization', auth)
+      .send({ name: 'Pre-tax Retirement', preTax: true })
+    const created = await request(app)
+      .post('/api/recurring-transactions')
+      .set('Authorization', auth)
+      .send({
+        merchantName: '401k',
+        amount: '500.00',
+        categoryId: category.body.id,
+        date: `${monthsBack(3)}-${DAY}`,
+      })
+    expect(created.status).toBe(201)
+    expect(created.body.series.preTax).toBe(true)
+
+    // The flag has to ride the sweep, not just the first occurrence POST
+    // creates by hand — miss it and every month after the first quietly counts
+    // as spending out of take-home.
+    const rows = await list(auth)
+    expect(rows).toHaveLength(4)
+    expect(rows.every((t: { preTax: boolean }) => t.preTax)).toBe(true)
+  })
+
+  it('leaves a net series and its occurrences alone', async () => {
+    const { auth } = await seriesStarting(monthsBack(2))
+
+    // The negative of the test above: `preTax` must not leak onto an ordinary
+    // recurring transaction just because the column exists.
+    const rows = await list(auth)
+    expect(rows).toHaveLength(3)
+    expect(rows.every((t: { preTax: boolean }) => t.preTax === false)).toBe(true)
+  })
+
+  it('carries preTax through a forward edit that does not move the category', async () => {
+    const { auth } = await newUser()
+    const category = await request(app)
+      .post('/api/categories')
+      .set('Authorization', auth)
+      .send({ name: 'Pre-tax Retirement', preTax: true })
+    const created = await request(app)
+      .post('/api/recurring-transactions')
+      .set('Authorization', auth)
+      .send({
+        merchantName: '401k',
+        amount: '500.00',
+        categoryId: category.body.id,
+        date: `${monthsBack(3)}-${DAY}`,
+      })
+    await list(auth) // generate through the current month
+
+    // A plain amount raise opens a new series row from effectiveMonth. It
+    // inherits the old row's flag — the alternative is a replacement series
+    // that silently defaults to net and quietly moves every future month's
+    // money into the take-home total.
+    const forward = await request(app)
+      .patch(`/api/recurring-transactions/${created.body.series.id}`)
+      .set('Authorization', auth)
+      .send({ amount: '600.00', effectiveMonth: monthsBack(1) })
+    expect(forward.status).toBe(200)
+    expect(forward.body.preTax).toBe(true)
+
+    const rows = await list(auth)
+    expect(rows.every((t: { preTax: boolean }) => t.preTax)).toBe(true)
+  })
+
+  it('re-derives preTax on a forward edit that refiles the series, including already-generated months', async () => {
+    const { auth } = await newUser()
+    const net = await request(app).post('/api/categories').set('Authorization', auth).send({ name: 'Savings' })
+    const preTaxCat = await request(app)
+      .post('/api/categories')
+      .set('Authorization', auth)
+      .send({ name: 'Pre-tax Retirement', preTax: true })
+    const created = await request(app)
+      .post('/api/recurring-transactions')
+      .set('Authorization', auth)
+      .send({
+        merchantName: 'Retirement contribution',
+        amount: '500.00',
+        categoryId: net.body.id,
+        date: `${monthsBack(3)}-${DAY}`,
+      })
+    await list(auth) // generate through the current month
+
+    const effectiveMonth = monthsBack(1)
+    const forward = await request(app)
+      .patch(`/api/recurring-transactions/${created.body.series.id}`)
+      .set('Authorization', auth)
+      .send({ categoryId: preTaxCat.body.id, effectiveMonth })
+    expect(forward.status).toBe(200)
+    expect(forward.body.preTax).toBe(true)
+
+    // Months at or after effectiveMonth were already materialized under the
+    // OLD category, so they are reassigned and rewritten in place rather than
+    // regenerated. The flag has to ride that range update too — otherwise the
+    // reassigned rows keep pointing at a pre-tax category while still counting
+    // as take-home spending, which is the one state the two columns must
+    // never be in.
+    type Row = { date: string; preTax: boolean; categoryId: number }
+    const byMonth = new Map<string, Row>(
+      (await list(auth)).map((t: Row) => [t.date.slice(0, 7), t] as const),
+    )
+    for (const [month, row] of byMonth) {
+      const expected = month >= effectiveMonth
+      expect({ month, preTax: row.preTax }).toEqual({ month, preTax: expected })
+      expect(row.categoryId).toBe(expected ? preTaxCat.body.id : net.body.id)
+    }
+    // Both sides of the boundary are actually present, or the loop above
+    // proves nothing.
+    expect([...byMonth.keys()].sort()).toEqual([monthsBack(3), monthsBack(2), monthsBack(1), currentMonth])
+  })
+
+  it('leaves preTax alone when a forward edit clears the category', async () => {
+    const { auth } = await newUser()
+    const category = await request(app)
+      .post('/api/categories')
+      .set('Authorization', auth)
+      .send({ name: 'Pre-tax HSA', preTax: true })
+    const created = await request(app)
+      .post('/api/recurring-transactions')
+      .set('Authorization', auth)
+      .send({ merchantName: 'HSA', amount: '200.00', categoryId: category.body.id, date: `${monthsBack(2)}-${DAY}` })
+    await list(auth)
+
+    // Same rule PATCH /api/transactions follows: the stored flag exists to
+    // outlive the label, so detaching the category must not reset it.
+    const forward = await request(app)
+      .patch(`/api/recurring-transactions/${created.body.series.id}`)
+      .set('Authorization', auth)
+      .send({ categoryId: null, effectiveMonth: monthsBack(1) })
+    expect(forward.status).toBe(200)
+    expect(forward.body).toMatchObject({ categoryId: null, preTax: true })
+  })
 })

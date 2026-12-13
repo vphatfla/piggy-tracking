@@ -137,4 +137,42 @@ describe('budgets routes', () => {
     expect((await get(auth, '2026-03')).body).toEqual([])
     expect((await request(app).get('/api/budgets/exists').set('Authorization', auth)).body).toEqual({ exists: false })
   })
+
+  it('400s on a limit for a pre-tax category', async () => {
+    const { auth } = await newUser()
+    const preTaxCat = await request(app)
+      .post('/api/categories')
+      .set('Authorization', auth)
+      .send({ name: 'Pre-tax Retirement', preTax: true })
+
+    // A limit caps spending out of take-home, and this money never was: such a
+    // category's spend is excluded from the budget arithmetic altogether, so a
+    // row here would be a limit nothing could ever score against.
+    const res = await put(auth, preTaxCat.body.id, '2026-03', '500.00')
+    expect(res.status).toBe(400)
+    expect((await get(auth, '2026-03')).body).toEqual([])
+  })
+
+  it('keeps a pre-tax category out of GET and /exists, and 404s on DELETE', async () => {
+    const { auth } = await newUser()
+    const preTaxCat = await request(app)
+      .post('/api/categories')
+      .set('Authorization', auth)
+      .send({ name: 'Pre-tax Retirement', preTax: true })
+
+    // Nothing can ever have been written for it, so the read side has nothing
+    // to filter — but assert it rather than assume it, because a future
+    // "default every category to a zero limit" change would break exactly here
+    // and nowhere else.
+    expect((await get(auth, '2026-03')).body).toEqual([])
+    expect((await request(app).get('/api/budgets/exists').set('Authorization', auth)).body).toEqual({ exists: false })
+
+    // 404, not 204: deleting a month that never had a row is a caller mistake
+    // here for the same reason it is for a net category that only inherited.
+    const res = await request(app)
+      .delete(`/api/budgets/${preTaxCat.body.id}`)
+      .query({ month: '2026-03' })
+      .set('Authorization', auth)
+    expect(res.status).toBe(404)
+  })
 })

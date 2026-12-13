@@ -181,13 +181,24 @@ export function BudgetEditor({
               aria-label={`Name of ${c.name}`}
               className={`${inputClasses} flex-1`}
             />
-            <MoneyInput
-              value={drafts[c.id] ?? ''}
-              onChange={(v) => setDrafts((d) => ({ ...d, [c.id]: v }))}
-              placeholder="No limit"
-              aria-label={`Limit for ${c.name}`}
-              className={`${inputClasses} w-28 shrink-0 text-right tabular-nums`}
-            />
+            {/* A pre-tax category takes no limit — the server 400s on one,
+                because a limit caps spending out of take-home and this money
+                never was. It still gets its name field and its minus button:
+                this list is the app's only place to rename or delete a
+                category, so leaving pre-tax ones out would strand them. The
+                save loop needs no guard of its own — such a row has no
+                existing budget and an empty draft, which it already skips. */}
+            {c.preTax ? (
+              <span className="w-28 shrink-0 pr-3 text-right text-footnote text-label-tertiary">Pre-tax</span>
+            ) : (
+              <MoneyInput
+                value={drafts[c.id] ?? ''}
+                onChange={(v) => setDrafts((d) => ({ ...d, [c.id]: v }))}
+                placeholder="No limit"
+                aria-label={`Limit for ${c.name}`}
+                className={`${inputClasses} w-28 shrink-0 text-right tabular-nums`}
+              />
+            )}
           </li>
         ))}
         {categories.length === 0 && (
@@ -201,7 +212,7 @@ export function BudgetEditor({
             <li key={c.id} className="flex items-center justify-between gap-3 px-3 py-2 text-label-secondary">
               <span className="min-w-0 truncate text-subheadline">{categoryDisplayName(c, labelFor(c))}</span>
               <span className="shrink-0 text-subheadline tabular-nums">
-                {limit ? formatMoney(limit.amount) : 'No limit'}
+                {c.preTax ? 'Pre-tax' : limit ? formatMoney(limit.amount) : 'No limit'}
               </span>
             </li>
           )

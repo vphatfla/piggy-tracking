@@ -32,7 +32,7 @@ type EffectiveBudget = {
 async function ownedCategory(userId: number, categoryId: number) {
   const category = await prisma.category.findFirst({
     where: { id: categoryId, userId },
-    select: { id: true },
+    select: { id: true, preTax: true },
   })
   if (!category) throw new HttpError(404, `No category with id ${categoryId}`)
   return category
@@ -113,7 +113,14 @@ budgetsRouter.put('/', async (req, res, next) => {
     // meaningless for a limit.
     if (amount.isNegative()) throw badRequest('amount must not be negative')
 
-    await ownedCategory(userId, categoryId)
+    // A limit is a cap on spending out of take-home, and pre-tax money never
+    // was take-home — `spent` for such a category is excluded from the budget
+    // arithmetic entirely, so a row here would be a limit nothing could ever
+    // score against. 400 rather than a silent no-op: the client should not be
+    // offering the field at all.
+    if ((await ownedCategory(userId, categoryId)).preTax) {
+      throw badRequest('A pre-tax category cannot have a spending limit')
+    }
 
     const budget = await prisma.budget.upsert({
       where: { userId_categoryId_month: { userId, categoryId, month } },

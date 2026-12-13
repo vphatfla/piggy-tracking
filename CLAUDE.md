@@ -140,6 +140,14 @@ re-deriving them from the code is slower than reading this.
   is nullable in the database only so deleting a category cannot delete the
   spending; the API requires one on create. NULL means "its category was
   deleted", never "the user skipped it".
+- **An `Income` row is *net*, and pre-tax deductions are a separate thing.**
+  What the user types as income is take-home, so a 401k contribution or an HSA
+  — money earned and committed that never reached that figure — is marked
+  `preTax` and kept out of every net number: the month total, the budget
+  `spent`, and the Money Flow hub. The flag lives on the **Category** (a
+  category is net or pre-tax, never both, so "Retirement" and "Pre-tax
+  Retirement" are two rows) and is copied onto each transaction so it survives
+  the category being deleted. `docs/income.md` carries the whole argument.
 - **Budget limits are per-category and per-month, and they inherit forward.**
   Not one overall cap, and not a single `budget` column on the category — that
   would retroactively re-score past months. The limit in force for a month is
@@ -172,6 +180,17 @@ A successful add keeps the id and downgrades only its `source`, which is what
 lets the category stay sticky between entries while still improving on itself.
 This does **not** close item 1 below: the endpoint groups by merchant, not by
 category, and the dashboard still totals spending client-side.
+
+**Pre-tax deductions** are recordable as of this change — a checkbox on the
+add form, defaulting off, which narrows the category picker to the pre-tax
+side. They get their own header card below Income, stay out of the Budgets
+breakdown and every net total, and Money Flow draws them as a flow that
+**bypasses the hub** and sits above everything net. The two facts worth
+carrying: `useDashboard`'s `netTransactions` is the *one* place the filter
+lives (a flag like this fails silently in whichever aggregate forgets it), and
+`MoneyFlowChart` now passes `sort={false}`, which makes `sankeyCalc`'s node
+emission order the literal vertical order of every column. See
+`docs/income.md`.
 
 Sharing now has a **real consent step**. A share is created one way only: one
 user generates an 8-digit code (`Invite`, one live code per user, one hour),
@@ -226,6 +245,8 @@ What is left:
    aggregating in Postgres (`GROUP BY categoryId`, `SUM(amount)`), returning the
    `categoryId` as well as the name because budgets join on it, and **including
    a bucket for `categoryId IS NULL`** or the parts stop summing to the whole.
+   It also has to **split on `preTax`**, or it hands back a total the client's
+   own net figures contradict — see `docs/income.md`.
    Not urgent: it buys nothing while the client already has the rows. It becomes
    necessary the day a month's transactions are paginated, or the day a range
    wider than one month needs a total — which is also when the client-side sort
@@ -311,7 +332,7 @@ change** that makes them stale, not afterwards:
 | auth: token lifetimes, cookie flags, what a route trusts | this file's Auth section + `backend/CLAUDE.md` |
 | a settled product decision, or a milestone shipped | this file's Product shape / Where this is going |
 | anything about budgets — the model, inheritance, the routes | `docs/budgets.md` |
-| anything about income — the model, forward-only edits, the routes | `docs/income.md` |
+| anything about income — the model, forward-only edits, the routes, or the pre-tax split | `docs/income.md` |
 | how production is served or deployed | this file's Production section — and the ops repo, which owns the reverse-proxy/compose/secrets half |
 
 Record the *why* and the traps — version quirks, non-obvious constraints,

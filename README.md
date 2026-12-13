@@ -90,12 +90,12 @@ main does not deploy anything.
 | PATCH  | `/api/transactions/:id`  | bearer | Partial — only the fields present are written    |
 | DELETE | `/api/transactions/:id`  | bearer | `204`. Hard delete, no undo                      |
 | GET    | `/api/categories`        | bearer | Your categories, A–Z                             |
-| POST   | `/api/categories`        | bearer | `{ name }` — find-or-create; `200` if it existed, `201` if made |
-| PATCH  | `/api/categories/:id`    | bearer | `{ name }` — rename; `409` if you already have that name |
+| POST   | `/api/categories`        | bearer | `{ name, preTax? }` — find-or-create; `200` if it existed, `201` if made. `409` when the name is already taken by a category on the other side of the pre-tax line |
+| PATCH  | `/api/categories/:id`    | bearer | `{ name }` — rename; `409` if you already have that name. `400` if the body carries `preTax`, which cannot be changed |
 | DELETE | `/api/categories/:id`    | bearer | `204`. Its transactions survive as uncategorised; its budgets go |
 | GET    | `/api/budgets`           | bearer | `?month=YYYY-MM` (required) — the limit *in effect* per category |
 | GET    | `/api/budgets/exists`    | bearer | `{ exists: boolean }` — has this user ever set a budget, at all |
-| PUT    | `/api/budgets`           | bearer | `{ categoryId, month, amount }` — upserts one month's limit |
+| PUT    | `/api/budgets`           | bearer | `{ categoryId, month, amount }` — upserts one month's limit. `400` for a pre-tax category, which takes no limit |
 | DELETE | `/api/budgets/:categoryId` | bearer | `?month=YYYY-MM`. `204`. Removes that month's row only |
 | GET    | `/api/shares/me`         | bearer | The caller's active share, or `null`                  |
 | POST   | `/api/shares`            | bearer | `{ code }` — redeems an invite code, which is the only way a share is created. `404` on an invalid/expired/used code, `409` if either side is already in one, `429` when rate-limited |

@@ -68,6 +68,11 @@ export function TransactionRow({
             {formatDate(transaction.date)} · {transaction.category ?? 'Uncategorised'}
             {receipt && ' · Receipt'}
             {transaction.recurringTransactionId !== null && ' · Recurring'}
+            {/* A row excluded from the month total has to say so on its own
+                face — this is the only always-visible sign, and without it a
+                pre-tax entry in List view looks like spending the header
+                simply forgot to count. */}
+            {transaction.preTax && ' · Pre-tax'}
             {showOwner && ` · ${transaction.ownerName}`}
           </p>
         </div>

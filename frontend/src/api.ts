@@ -35,6 +35,12 @@ export type Category = {
   id: number
   userId: number
   name: string
+  /** True when spending filed here comes out of *gross* pay rather than the
+   *  take-home figure `Income` records — a 401k contribution, an HSA. A
+   *  category is one side or the other and never both, so "Retirement" and
+   *  "Pre-tax Retirement" are two separate rows. Set at creation and not
+   *  patchable; a pre-tax category also takes no budget limit. */
+  preTax: boolean
   createdAt: string
 }
 
@@ -71,6 +77,12 @@ export type Transaction = {
    *  only ever touches this one occurrence; it is never overwritten by later
    *  generation. */
   recurringTransactionId: number | null
+  /** Mirrors its category's `preTax` as of when it was filed, and is kept as
+   *  its own field rather than read through `categoryId` precisely so it
+   *  survives the category being deleted. **Every net figure on the dashboard
+   *  excludes these rows** — see `netTransactions` in useDashboard.ts, which is
+   *  the one place the filter lives. */
+  preTax: boolean
   createdAt: string
 }
 
@@ -90,6 +102,8 @@ export type RecurringTransaction = {
   day: number // 1-31, the day-of-month occurrences post on
   startMonth: string // YYYY-MM
   endMonth: string | null // YYYY-MM; null means ongoing
+  /** Stamped onto every occurrence the server generates from this series. */
+  preTax: boolean
   createdAt: string
 }
 
@@ -411,8 +425,12 @@ export const getCategories = (token: string) => request<Category[]>('/api/catego
 /** Find-or-create on the server: sending a name that already exists (in any
  *  case) returns the existing row rather than failing, so the caller can always
  *  treat the response as "the category to select". */
-export const createCategory = (token: string, name: string) =>
-  request<Category>('/api/categories', { method: 'POST', body: JSON.stringify({ name }) }, token)
+/** Find-or-create by name. 409 when the name already belongs to a category on
+ *  the *other* side of the pre-tax line — a name match there is a real
+ *  collision the user resolves by choosing a distinct one, not a second row
+ *  the picker would show twice. */
+export const createCategory = (token: string, name: string, preTax = false) =>
+  request<Category>('/api/categories', { method: 'POST', body: JSON.stringify({ name, preTax }) }, token)
 
 /** Rename. 409 when the name already belongs to another of your categories,
  *  compared case-insensitively — the same rule `createCategory` matches on. */

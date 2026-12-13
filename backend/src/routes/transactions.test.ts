@@ -76,4 +76,130 @@ describe('transactions routes', () => {
       .set('Authorization', auth)
     expect(res.status).toBe(400)
   })
+
+  it('derives preTax from the category and ignores a body-supplied one', async () => {
+    const { auth } = await newUser()
+    const preTaxCat = await request(app)
+      .post('/api/categories')
+      .set('Authorization', auth)
+      .send({ name: 'Pre-tax Retirement', preTax: true })
+
+    const res = await request(app)
+      .post('/api/transactions')
+      .set('Authorization', auth)
+      // The body says false; the category says true. The category wins —
+      // trusting the body would let the two disagree, and a pre-tax row filed
+      // as net silently rejoins the month's take-home total.
+      .send({
+        merchantName: '401k',
+        amount: '500.00',
+        date: '2026-03-01',
+        categoryId: preTaxCat.body.id,
+        preTax: false,
+      })
+    expect(res.status).toBe(201)
+    expect(res.body.preTax).toBe(true)
+  })
+
+  it('re-derives preTax when PATCH refiles a row across the boundary, and keeps it when the category is cleared', async () => {
+    const { auth } = await newUser()
+    const net = await request(app).post('/api/categories').set('Authorization', auth).send({ name: 'Groceries' })
+    const preTaxCat = await request(app)
+      .post('/api/categories')
+      .set('Authorization', auth)
+      .send({ name: 'Pre-tax HSA', preTax: true })
+
+    const created = await request(app)
+      .post('/api/transactions')
+      .set('Authorization', auth)
+      .send({ merchantName: 'Payroll', amount: '120.00', date: '2026-03-01', categoryId: net.body.id })
+    expect(created.body.preTax).toBe(false)
+
+    // Re-filing is the one thing that moves the flag — that *is* the user
+    // saying which side the money belongs on.
+    const refiled = await request(app)
+      .patch(`/api/transactions/${created.body.id}`)
+      .set('Authorization', auth)
+      .send({ categoryId: preTaxCat.body.id })
+    expect(refiled.status).toBe(200)
+    expect(refiled.body.preTax).toBe(true)
+
+    // Clearing the category must NOT clear the flag: the stored copy exists
+    // precisely so a pre-tax row survives losing its label instead of
+    // reappearing as ordinary Uncategorised spending.
+    const detached = await request(app)
+      .patch(`/api/transactions/${created.body.id}`)
+      .set('Authorization', auth)
+      .send({ categoryId: null })
+    expect(detached.status).toBe(200)
+    expect(detached.body).toMatchObject({ categoryId: null, preTax: true })
+  })
+
+  it('derives preTax false from a net category, ignoring a body that claims otherwise', async () => {
+    const { auth } = await newUser()
+    const net = await request(app).post('/api/categories').set('Authorization', auth).send({ name: 'Groceries' })
+
+    // The mirror of the case above. Both directions matter: a body-supplied
+    // flag must be inert, not merely overridden in the direction that happens
+    // to be safe.
+    const res = await request(app)
+      .post('/api/transactions')
+      .set('Authorization', auth)
+      .send({
+        merchantName: 'Corner Shop',
+        amount: '12.00',
+        date: '2026-03-05',
+        categoryId: net.body.id,
+        preTax: true,
+      })
+    expect(res.status).toBe(201)
+    expect(res.body.preTax).toBe(false)
+  })
+
+  it('re-derives preTax to false when PATCH refiles a row back onto a net category', async () => {
+    const { auth } = await newUser()
+    const net = await request(app).post('/api/categories').set('Authorization', auth).send({ name: 'Groceries' })
+    const preTaxCat = await request(app)
+      .post('/api/categories')
+      .set('Authorization', auth)
+      .send({ name: 'Pre-tax HSA', preTax: true })
+
+    const created = await request(app)
+      .post('/api/transactions')
+      .set('Authorization', auth)
+      .send({ merchantName: 'Payroll', amount: '120.00', date: '2026-03-01', categoryId: preTaxCat.body.id })
+    expect(created.body.preTax).toBe(true)
+
+    const refiled = await request(app)
+      .patch(`/api/transactions/${created.body.id}`)
+      .set('Authorization', auth)
+      .send({ categoryId: net.body.id })
+    expect(refiled.status).toBe(200)
+    expect(refiled.body.preTax).toBe(false)
+  })
+
+  it('keeps preTax on a transaction whose pre-tax category is deleted', async () => {
+    const { auth } = await newUser()
+    const preTaxCat = await request(app)
+      .post('/api/categories')
+      .set('Authorization', auth)
+      .send({ name: 'Pre-tax Retirement', preTax: true })
+    await request(app)
+      .post('/api/transactions')
+      .set('Authorization', auth)
+      .send({ merchantName: '401k', amount: '500.00', date: '2026-03-01', categoryId: preTaxCat.body.id })
+
+    expect(
+      (await request(app).delete(`/api/categories/${preTaxCat.body.id}`).set('Authorization', auth)).status,
+    ).toBe(204)
+
+    // **This is the entire reason the column is denormalized rather than read
+    // through the relation.** SetNull means the row outlives its label; if the
+    // flag went with it, the money would silently rejoin the month's net total
+    // as ordinary "Uncategorised" spending — a number the user never took
+    // home, counted as though they had.
+    const listed = await request(app).get('/api/transactions').set('Authorization', auth)
+    expect(listed.body).toHaveLength(1)
+    expect(listed.body[0]).toMatchObject({ categoryId: null, category: null, preTax: true })
+  })
 })
