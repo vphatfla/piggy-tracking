@@ -22,3 +22,6 @@ backend/logs/
 # Editors
 .idea/
 .vscode/
+
+# Local-only Claude Code skills — SSHes into real infra, kept out of git
+.claude/skills/debug-homelab-logs/
