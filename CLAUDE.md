@@ -304,11 +304,15 @@ claiming a change works:
    schema. Needs `docker compose up -d db`
 3. `docker compose up --build -d backend` and check `docker compose logs backend`
 4. `curl` the affected endpoints and confirm status codes and bodies
-5. `cd frontend && npm run build` if you touched the frontend
+5. `cd frontend && npm run build` if you touched the frontend, plus
+   `npm run typecheck` and `npm test` there — the frontend has its own Vitest
+   suite now (jsdom + Testing Library; see `frontend/CLAUDE.md` § Testing).
+   `npm run build` deliberately does **not** typecheck the specs, so the two
+   commands are not redundant
 6. For schema changes, also run the migration + seed and check the data in `psql`
 
-A change to backend behaviour that the suite does not cover should come with a
-test. The suite deliberately pins the rules this file and `backend/CLAUDE.md`
+A change to **either** side's behaviour that its suite does not cover should
+come with a test. The suite deliberately pins the rules this file and `backend/CLAUDE.md`
 call easy to break — the auth boundary, cross-user write scoping, budget
 inheritance, recurring-generation idempotency, PATCH's absent-vs-null
 semantics — so that changing them is a visible decision rather than an

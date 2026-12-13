@@ -12,6 +12,8 @@ backend is a separate origin (`:3000` vs `:5173`), which is why CORS exists.
 ```bash
 npm run dev        # http://localhost:5173 with HMR
 npm run build      # tsc -b && vite build → dist/
+npm run typecheck  # tsc -b && the specs (tsconfig.test.json) — see Testing
+npm run test       # vitest run (jsdom + Testing Library) — see Testing
 npm run preview    # serve the production build
 npm run lint       # oxlint (NOT eslint — see below)
 ```
@@ -436,8 +438,20 @@ same kind of spending, and re-picking every time is the friction that stops
 people logging at all.
 
 `createCategory` is find-or-create on the server, so a name that already exists
-in any case comes back as itself. The client can always treat the response as
-"the category to select" and never has to handle a duplicate error.
+**on the same side of the pre-tax line** comes back as itself — no duplicate
+error to handle there.
+
+**It is not error-free, though, and that line used to say it was.** A name held
+by a category on the *other* side of the line is a real `409` (see
+`docs/income.md`), and `CategorySelect.save()` had no `catch`: the rejection
+threw straight past the draft teardown, so the name field stayed open with
+nothing said and creating a category looked like it had silently done nothing.
+It now renders the reason inline (`role="alert"`, the same
+`bg-danger/10` + `text-danger-text` idiom as `AddIncomeSheet` and
+`BudgetEditor`) and **keeps the draft open on purpose**, since the name is the
+thing the user has to change. A 409 is reworded for the user; anything else
+shows its message. `closeDraft()` clears the error alongside the draft so a
+stale collision message cannot reappear over the next name typed.
 
 A transaction whose `category` is `null` renders as "Uncategorised". That means
 its category was deleted, never that the user skipped the field — the API
@@ -902,6 +916,27 @@ order so an off-screen form can't be read out or tabbed into, and
 `index.css` collapses every transition to 0.01ms there, and an invisible scrim
 that still ate taps would be worse than no animation at all.
 
+**The Add button must never be live when the form cannot be submitted.**
+`useDashboard`'s `canAdd` is the single expression for that, read both by
+`onSubmit`'s guard and by the button's `disabled` — and it exists because the
+two were once separate: the guard returned early on an incomplete form while
+the button stayed enabled, so a tap did nothing and reported nothing. The
+state a user actually reaches this way is the pre-tax one — checking Pre-tax
+narrows `addCategoryOptions` to a side they may have no category on, which
+drops `selectedCategory` to `null`. Refusing is right; being silent was the
+bug. An empty picker also renders a line naming the missing side, because a
+greyed-out button on its own reads as a fault rather than as a prerequisite.
+`canAdd` has to be declared *below* `selectedCategory`, which it reads;
+`onSubmit` is hoisted and only reads it on an event, so the order costs
+nothing there.
+
+The button therefore carries **two distinct disabled states, and they must
+stay distinguishable**: an in-flight write keeps it at full strength reading
+"Adding…" (the dimming is on the inner span), while an incomplete form dims
+the button itself to `opacity-40`. Collapsing the two would make a normal
+save look broken. That is why the dimming is applied conditionally on the
+button rather than through a `disabled:` variant.
+
 **Submitting confirms in a centered overlay, not the button.** `useDashboard`'s
 `addStatus` (`idle` → `saving` → `saved`) still disables the Add button
 through both busy states — still what stops a double tap entering the same
@@ -1019,11 +1054,48 @@ are meant to be used, so extend that rather than starting a new visual idiom.
 The seeded demo user cannot be logged into, because its `googleId` is a
 made-up string rather than a real Google `sub`.
 
+## Testing
+
+`npm test` is **vitest + jsdom + Testing Library**, added when two silent-failure
+bugs shipped at once (see § Categories' 409 note and § App title's `canAdd`
+paragraph). Before that this directory had oxlint only, and neither bug was
+catchable by a linter or by `tsc` — both were live code paths that did nothing.
+
+Mirrors `backend/CLAUDE.md` § Testing deliberately: same runner, same vitest
+major (`^5`), specs colocated as `*.test.ts`/`*.test.tsx` next to the code, and
+the same **two-tsconfig split**. `tsconfig.app.json` *excludes* the specs so
+`tsc -b` (and therefore `npm run build`) stays production-only; `tsconfig.test.json`
+adds them back with vitest's globals. So **`npm run build` does not typecheck the
+specs — `npm run typecheck` runs both**, exactly as the backend does.
+
+- `vitest.config.ts` is separate from `vite.config.ts` on purpose: a jsdom run
+  should not load the PWA plugin or the production `base`. Only the React
+  plugin is needed, for JSX.
+- `src/test/setup.ts` registers `@testing-library/jest-dom/vitest` and an
+  `afterEach(cleanup)`. Without the cleanup a previous spec's DOM stays mounted
+  and `getByRole` starts matching two nodes.
+- `src/test/factories.ts` builds API-shaped fixtures (`aCategory`). Use it
+  rather than object literals — `Category` gained a required `createdAt` while
+  these specs were being written, and a factory makes that one edit, not six.
+- **Assert on what the user can see** — roles, labels, visible text — not on
+  internal state. The sheet spec checks that the button is *disabled* and that
+  `onSubmit` is never reached, which is the actual contract; a spec asserting
+  `canSubmit === false` would have passed against the broken build.
+- A spec for a hook (`useDashboard.canAdd.test.ts`) stubs the whole `../api`
+  module. `useDashboard` fires eight requests on mount, none of them relevant
+  to a derived boolean.
+
+**The bar: a new spec must fail against the unfixed code.** Both of these were
+checked that way — reverting the source and leaving the specs in place failed
+17 of 22, with only the happy-path baselines still green. A spec that passes
+either way documents behaviour but pins nothing.
+
 ## Toolchain notes
 
 - The linter is **oxlint**, not ESLint (`.oxlintrc.json`). It lints only; there
   is no formatter, so match surrounding style by hand — single quotes, no
-  semicolons, 2-space indent.
+  semicolons, 2-space indent. It is a linter, **not** the test runner — see
+  Testing below.
 - `npm run lint` exits 0 but has **one known standing warning**:
   `react(set-state-in-effect)` on the mount-time fetch in `hooks/useDashboard.ts`.
   It is expected — you did not introduce it. Any *other* diagnostic is yours to fix.

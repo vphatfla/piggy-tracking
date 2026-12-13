@@ -22,5 +22,8 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  // The specs typecheck under tsconfig.test.json instead, which adds vitest's
+  // globals. Leaving them here would fail `tsc -b` on an undefined `describe`.
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/test"]
 }

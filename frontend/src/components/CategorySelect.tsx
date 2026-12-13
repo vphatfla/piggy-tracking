@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ApiError } from '../api'
 import type { Category } from '../api'
 import { useCategoryOwners } from '../categoryOwners'
 import { inputClasses } from '../ui'
@@ -25,7 +26,17 @@ export function CategorySelect({
 }) {
   const [draft, setDraft] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
   const { labelFor, budgetOwnerId } = useCategoryOwners()
+
+  /** Leaving the draft, by Cancel, Escape, or a save that landed. Clears the
+   *  error with it so a stale collision message cannot reappear over the next
+   *  name the user types. */
+  function closeDraft() {
+    setDraft(null)
+    setError(null)
+  }
 
   // Collapse same-named categories (both members tend to have a "Groceries")
   // into one option. The representative is whichever sibling is already
@@ -69,16 +80,33 @@ export function CategorySelect({
     // An empty save is a cancel: there is nothing to create, and refusing with
     // an error would be pedantic about a field the user clearly abandoned.
     if (!name) {
-      setDraft(null)
+      closeDraft()
       return
     }
     setSaving(true)
+    setError(null)
     try {
       // The component selects the result itself rather than leaving that to the
       // parent: this select is used both by the add form and by an edit panel,
       // and only one of them wants the add form's selection to move.
       onChange((await onCreate(name)).id)
-      setDraft(null)
+      closeDraft()
+    } catch (e) {
+      // `onCreate` is find-or-create, so almost nothing here fails — which is
+      // exactly why this went unhandled. The one real case is the 409 for a
+      // name the *other* side of the pre-tax line already holds, and without a
+      // catch it threw past `setDraft(null)`: the draft stayed open with no
+      // message, so creating a category looked like it silently did nothing.
+      //
+      // The draft stays open on purpose now. The name is the thing the user
+      // has to change, so it must still be there to edit.
+      setError(
+        e instanceof ApiError && e.status === 409
+          ? `“${name}” is already used by a category on the other side of the pre-tax line. Pick a different name.`
+          : e instanceof Error
+            ? e.message
+            : String(e),
+      )
     } finally {
       setSaving(false)
     }
@@ -86,39 +114,49 @@ export function CategorySelect({
 
   if (draft !== null) {
     return (
-      <div className="flex items-center gap-2">
-        <input
-          autoFocus
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') setDraft(null)
-            if (e.key === 'Enter') {
-              // The form's own submit would post a transaction; this Enter
-              // means "save the category".
-              e.preventDefault()
-              void save()
-            }
-          }}
-          placeholder="New category"
-          aria-label="New category name"
-          className={`${inputClasses} min-w-0 flex-1`}
-        />
-        <button
-          type="button"
-          onClick={() => void save()}
-          disabled={saving}
-          className="flex min-h-11 shrink-0 items-center rounded-control px-3 text-body font-semibold text-accent-text transition-opacity duration-200 ease-out hover:opacity-70 disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-        >
-          {saving ? 'Saving…' : 'Save'}
-        </button>
-        <button
-          type="button"
-          onClick={() => setDraft(null)}
-          className="flex min-h-11 shrink-0 items-center rounded-control px-3 text-body text-label-secondary transition-opacity duration-200 ease-out hover:opacity-70 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-        >
-          Cancel
-        </button>
+      <div className="space-y-1">
+        <div className="flex items-center gap-2">
+          <input
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') closeDraft()
+              if (e.key === 'Enter') {
+                // The form's own submit would post a transaction; this Enter
+                // means "save the category".
+                e.preventDefault()
+                void save()
+              }
+            }}
+            placeholder="New category"
+            aria-label="New category name"
+            aria-invalid={error !== null}
+            className={`${inputClasses} min-w-0 flex-1`}
+          />
+          <button
+            type="button"
+            onClick={() => void save()}
+            disabled={saving}
+            className="flex min-h-11 shrink-0 items-center rounded-control px-3 text-body font-semibold text-accent-text transition-opacity duration-200 ease-out hover:opacity-70 disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          >
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+          <button
+            type="button"
+            onClick={closeDraft}
+            className="flex min-h-11 shrink-0 items-center rounded-control px-3 text-body text-label-secondary transition-opacity duration-200 ease-out hover:opacity-70 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          >
+            Cancel
+          </button>
+        </div>
+        {/* `role="alert"` so the reason is announced, not just drawn: the
+            failure arrives after the tap, with focus still in the input. */}
+        {error !== null && (
+          <p role="alert" className="rounded-control bg-danger/10 px-3 py-2 text-footnote text-danger-text">
+            {error}
+          </p>
+        )}
       </div>
     )
   }

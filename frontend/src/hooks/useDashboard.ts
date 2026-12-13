@@ -450,7 +450,7 @@ export function useDashboard(session: Session) {
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!merchant.trim() || !amount.trim() || !date || selectedCategory === null) return
+    if (!canAdd) return
     if (addStatus !== 'idle') return
     setAddStatus('saving')
     try {
@@ -739,6 +739,20 @@ export function useDashboard(session: Session) {
     return addCategoryOptions[0]?.id ?? null
   })()
 
+  // The single source of truth for "this form can be submitted", read both by
+  // `onSubmit`'s guard and by the Add button's `disabled`. Keeping it one
+  // expression is the point: while the two were separate the button stayed
+  // live where the guard returned, so a tap did nothing and said nothing.
+  // It has to sit below `selectedCategory`, which it reads; `onSubmit` is
+  // hoisted and only reads it on an event, so the order costs nothing there.
+  //
+  // `selectedCategory` is the term that bites. Checking Pre-tax narrows the
+  // picker to the pre-tax side (`addCategoryOptions`), and a user with no
+  // pre-tax category yet has an empty list — so the id falls through to null
+  // and the entry genuinely cannot be filed until they create one. That part
+  // is correct; being silent about it was not.
+  const canAdd = Boolean(merchant.trim() && amount.trim() && date) && selectedCategory !== null
+
   // Who writes land on, and — only while the share shows both members' sets —
   // a label per category owner. Categories the caller may not edit (the other
   // member's, in Both mode) are what the budget editor lists read-only.
@@ -900,6 +914,7 @@ export function useDashboard(session: Session) {
     setCategoryId,
     merchants,
     onAcceptMerchant,
+    canAdd,
     onSubmit,
     onSaved,
     onDeleted,

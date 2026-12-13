@@ -1,0 +1,14 @@
+{
+  // Typecheck-only companion to tsconfig.app.json, which excludes the specs so
+  // they stay out of `tsc -b`. This adds them back, plus vitest.config.ts,
+  // which sits outside src/ and would otherwise never be typechecked at all.
+  // The same split backend/tsconfig.test.json makes, for the same reason.
+  // Never emits: `npm run typecheck` runs it with --noEmit.
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "types": ["vite/client", "vitest/globals", "@testing-library/jest-dom"],
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx", "vitest.config.ts"],
+  "exclude": []
+}

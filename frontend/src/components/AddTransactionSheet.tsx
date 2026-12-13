@@ -28,6 +28,7 @@ function ordinal(n: number): string {
 export function AddTransactionSheet({
   open,
   status,
+  canSubmit,
   onClose,
   onSubmit,
   merchantInputRef,
@@ -52,6 +53,11 @@ export function AddTransactionSheet({
 }: {
   open: boolean
   status: AddStatus
+  /** Whether the form is complete enough to post — `canAdd` in useDashboard.ts,
+   *  the same expression `onSubmit` guards on. Passed in rather than recomputed
+   *  here so the button and the guard cannot disagree: while they did, an
+   *  incomplete form left Add live and a tap silently did nothing. */
+  canSubmit: boolean
   onClose: () => void
   onSubmit: (e: React.FormEvent) => void
   merchantInputRef: RefObject<HTMLInputElement | null>
@@ -122,6 +128,15 @@ export function AddTransactionSheet({
           onChange={setCategoryId}
           onCreate={onAddCategory}
         />
+        {/* An empty picker is a real state, not an edge case: checking Pre-tax
+            below narrows the list to the pre-tax side, and most users have no
+            category there yet. The Add button is already inert in that state —
+            this says why, since a greyed button on its own reads as a bug. */}
+        {categories.length === 0 && (
+          <p className="px-1 text-footnote text-label-secondary">
+            No {preTax ? 'pre-tax ' : ''}categories yet — choose “+ New category…” above to make one.
+          </p>
+        )}
         {/* Directly under the picker it narrows, so the cause and the effect
             are adjacent: checking this swaps the list to pre-tax categories,
             and with none yet the only option left is "+ New category…", which
@@ -153,14 +168,21 @@ export function AddTransactionSheet({
             aria-label="Amount"
             className={`${inputClasses} w-24 text-right tabular-nums`}
           />
-          {/* Disabling while the write is in flight is what stops a double
-              tap entering the same spending twice. The confirmation itself
-              is the overlay above this sheet, not this button — see
-              AddStatusOverlay. */}
+          {/* Two different disabled states, which is why the dimming is on the
+              button rather than in `disabled:`. While the write is in flight
+              the button stays at full strength and the label reads "Adding…"
+              — that is what stops a double tap entering the same spending
+              twice, and the confirmation is the overlay above this sheet, not
+              this button (see AddStatusOverlay). An *incomplete* form is the
+              other case, and that one has to look inert: the user is meant to
+              see there is nothing to tap yet, instead of tapping a live
+              button that silently does nothing. */}
           <button
             type="submit"
-            disabled={status !== 'idle'}
-            className="flex min-h-11 w-24 shrink-0 items-center justify-center rounded-full bg-accent px-5 text-headline font-semibold text-on-accent transition-opacity duration-200 ease-out hover:opacity-90 active:opacity-75 disabled:opacity-100 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface focus-visible:outline-none"
+            disabled={!canSubmit || status !== 'idle'}
+            className={`flex min-h-11 w-24 shrink-0 items-center justify-center rounded-full bg-accent px-5 text-headline font-semibold text-on-accent transition-opacity duration-200 ease-out hover:opacity-90 active:opacity-75 disabled:opacity-100 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface focus-visible:outline-none ${
+              !canSubmit && status === 'idle' ? 'opacity-40' : ''
+            }`}
           >
             <span className={status !== 'idle' ? 'opacity-60' : ''}>{status !== 'idle' ? 'Adding…' : 'Add'}</span>
           </button>
