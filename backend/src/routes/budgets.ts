@@ -9,7 +9,7 @@ import {
 } from '../http.ts'
 import { authedUserId, requireAuth } from '../middleware/auth.ts'
 import { prisma } from '../prisma.ts'
-import { budgetScope, effectiveBudgetOwnerId } from '../sharing.ts'
+import { visibleUserIds } from '../sharing.ts'
 
 export const budgetsRouter = Router()
 
@@ -27,12 +27,21 @@ type EffectiveBudget = {
   inherited: boolean
 }
 
-/** Resolves a category the caller owns, or throws. Same reason as in
- *  transactions.ts: the foreign key proves the category exists, not whose it is. */
-async function ownedCategory(userId: number, categoryId: number) {
+/** Resolves a category the caller may set a limit on, or throws. Same reason as
+ *  in transactions.ts: the foreign key proves the category exists, not whose it
+ *  is. Scoped to the household rather than to one member — either member may
+ *  budget any household category.
+ *
+ *  Returns `userId` as well, because that is what the Budget row must be
+ *  written under. `@@unique([categoryId, month])` makes one limit per category
+ *  per month a database fact; keeping `Budget.userId` equal to the category's
+ *  owner is what keeps the column, and the `(userId, month)` index GET filters
+ *  on, honest. Writing the *caller* there instead would leave two members'
+ *  limits on one category indistinguishable from each other. */
+async function budgetableCategory(scope: number[], categoryId: number) {
   const category = await prisma.category.findFirst({
-    where: { id: categoryId, userId },
-    select: { id: true, preTax: true },
+    where: { id: categoryId, userId: { in: scope } },
+    select: { id: true, userId: true, preTax: true },
   })
   if (!category) throw new HttpError(404, `No category with id ${categoryId}`)
   return category
@@ -48,7 +57,7 @@ async function ownedCategory(userId: number, categoryId: number) {
 budgetsRouter.get('/exists', async (req, res, next) => {
   try {
     const budget = await prisma.budget.findFirst({
-      where: { userId: { in: (await budgetScope(authedUserId(req))).userIds } },
+      where: { userId: { in: await visibleUserIds(authedUserId(req)) } },
       select: { id: true },
     })
     res.json({ exists: budget !== null })
@@ -72,9 +81,9 @@ budgetsRouter.get('/', async (req, res, next) => {
     const month = requiredMonth(req.query, 'month')
 
     const rows = await prisma.budget.findMany({
-      // Reads span both members under `showBothBudgets`. categoryId is unique
-      // across users, so the per-category map below needs no change.
-      where: { userId: { in: (await budgetScope(authedUserId(req))).userIds }, month: { lte: month } },
+      // Both members under a share. categoryId is unique across users, so the
+      // per-category map below needs no change.
+      where: { userId: { in: await visibleUserIds(authedUserId(req)) }, month: { lte: month } },
       // Ascending, so a later row for the same category simply overwrites the
       // earlier one in the map below and the last write wins.
       orderBy: { month: 'asc' },
@@ -105,7 +114,7 @@ budgetsRouter.get('/', async (req, res, next) => {
 // row and leaves the older one to keep scoring the months it applied to.
 budgetsRouter.put('/', async (req, res, next) => {
   try {
-    const userId = await effectiveBudgetOwnerId(authedUserId(req))
+    const scope = await visibleUserIds(authedUserId(req))
     const categoryId = requiredInt(req.body, 'categoryId')
     const month = requiredMonth(req.body, 'month')
     const amount = requiredMoney(req.body, 'amount')
@@ -113,19 +122,22 @@ budgetsRouter.put('/', async (req, res, next) => {
     // meaningless for a limit.
     if (amount.isNegative()) throw badRequest('amount must not be negative')
 
+    const category = await budgetableCategory(scope, categoryId)
     // A limit is a cap on spending out of take-home, and pre-tax money never
     // was take-home — `spent` for such a category is excluded from the budget
     // arithmetic entirely, so a row here would be a limit nothing could ever
     // score against. 400 rather than a silent no-op: the client should not be
     // offering the field at all.
-    if ((await ownedCategory(userId, categoryId)).preTax) {
-      throw badRequest('A pre-tax category cannot have a spending limit')
-    }
+    if (category.preTax) throw badRequest('A pre-tax category cannot have a spending limit')
 
+    // Keyed on (categoryId, month), and written under the *category's* owner
+    // rather than the caller — see budgetableCategory. Either member setting
+    // the same limit therefore updates one row instead of racing to create a
+    // second one the inheritance lookup would pick between arbitrarily.
     const budget = await prisma.budget.upsert({
-      where: { userId_categoryId_month: { userId, categoryId, month } },
+      where: { categoryId_month: { categoryId, month } },
       update: { amount },
-      create: { userId, categoryId, month, amount },
+      create: { userId: category.userId, categoryId, month, amount },
     })
 
     res.json({
@@ -149,11 +161,11 @@ budgetsRouter.put('/', async (req, res, next) => {
 budgetsRouter.delete('/:categoryId', async (req, res, next) => {
   try {
     const month = requiredMonth(req.query, 'month')
-    // deleteMany, not delete: userId in the WHERE clause makes ownership part
-    // of the statement rather than a check with a window after it.
+    // deleteMany, not delete: the scope in the WHERE clause makes ownership
+    // part of the statement rather than a check with a window after it.
     const { count } = await prisma.budget.deleteMany({
       where: {
-        userId: await effectiveBudgetOwnerId(authedUserId(req)),
+        userId: { in: await visibleUserIds(authedUserId(req)) },
         categoryId: parseIdParam(req.params.categoryId, 'categoryId'),
         month,
       },

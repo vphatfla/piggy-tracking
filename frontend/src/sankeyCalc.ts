@@ -40,7 +40,6 @@ export function buildMoneyFlowData(
   uncategorised: number,
   preTaxRows: { category: Category; spent: number }[],
   preTaxUncategorised: number,
-  labelFor: (c: Category) => string,
 ): FlowData {
   const nodes: FlowNode[] = []
   const links: FlowLink[] = []
@@ -53,7 +52,7 @@ export function buildMoneyFlowData(
   // slot, same as it gets no accent treatment in the Budgets view either.
   const spendEntries: { name: string; value: number }[] = budgetRows
     .filter((r) => r.spent > 0)
-    .map((r) => ({ name: labelFor(r.category), value: r.spent }))
+    .map((r) => ({ name: r.category.name, value: r.spent }))
   const uncategorisedEntry = uncategorised > 0 ? { name: 'Uncategorised', value: uncategorised } : null
   const totalSpendCents = spendEntries.reduce((sum, e) => sum + e.value, 0) + (uncategorisedEntry?.value ?? 0)
 
@@ -63,7 +62,7 @@ export function buildMoneyFlowData(
   // `netTransactions` once.
   const preTaxEntries: { name: string; value: number }[] = preTaxRows
     .filter((r) => r.spent > 0)
-    .map((r) => ({ name: labelFor(r.category), value: r.spent }))
+    .map((r) => ({ name: r.category.name, value: r.spent }))
   if (preTaxUncategorised > 0) preTaxEntries.push({ name: 'Uncategorised', value: preTaxUncategorised })
   const totalPreTaxCents = preTaxEntries.reduce((sum, e) => sum + e.value, 0)
 

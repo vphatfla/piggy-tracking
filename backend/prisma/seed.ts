@@ -93,7 +93,9 @@ async function main() {
   for (const [name, month, amount] of budgets) {
     const categoryId = categories.get(name)!
     await prisma.budget.upsert({
-      where: { userId_categoryId_month: { userId: user.id, categoryId, month } },
+      // Keyed on (categoryId, month): one limit per category per month,
+      // whichever household member wrote it. See schema.prisma.
+      where: { categoryId_month: { categoryId, month } },
       update: { amount },
       create: { userId: user.id, categoryId, month, amount },
     })

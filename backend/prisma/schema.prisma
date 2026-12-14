@@ -31,9 +31,8 @@ model User {
   recurringTransactions RecurringTransaction[]
   refreshTokens         RefreshToken[]
 
-  sharesAsLo            Share[] @relation("ShareUserLo")
-  sharesAsHi            Share[] @relation("ShareUserHi")
-  shareBudgetOwnerships Share[] @relation("ShareBudgetOwner")
+  sharesAsLo Share[] @relation("ShareUserLo")
+  sharesAsHi Share[] @relation("ShareUserHi")
 
   /// Optional and singular: Invite.creatorId is unique, so a user holds at
   /// most one live code at a time.
@@ -124,9 +123,17 @@ model Transaction {
   @@index([categoryId])
 }
 
-/// A user-owned spending category. Scoped per user, so two people naming the
-/// same thing differently never have to be reconciled — nothing in this app
-/// reads across users.
+/// A spending category. `userId` records who created the row, and under a
+/// share that is an implementation detail rather than a permission: both
+/// members read *and* write every category in `visibleUserIds`, exactly as
+/// they do transactions. Attribution that users can see lives on the
+/// transaction (`ownerName`), never here.
+///
+/// `@@unique([userId, name])` is therefore narrower than the real rule. A
+/// household may not hold two categories with the same name either, which no
+/// index can express across two user ids — `POST`/`PATCH /api/categories`
+/// enforce it case-insensitively over `visibleUserIds`, and redeeming an
+/// invite merges any pair that already collides (`src/household.ts`).
 ///
 /// Deliberately carries no `budget` column. A single limit per category would
 /// be retroactive: raising the groceries cap in June would silently re-score
@@ -189,7 +196,15 @@ model Budget {
   /// label, but a limit for a category that no longer exists is meaningless.
   category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
 
-  @@unique([userId, categoryId, month])
+  /// Keyed on the category, **not** on (userId, categoryId, month). Under a
+  /// share either member may set a limit, and the older triple admitted two
+  /// rows for one category-month — one per member — which the inheritance
+  /// lookup would then resolve arbitrarily. `categoryId` already determines
+  /// the owner, so this says "one limit per category per month" and means it.
+  @@unique([categoryId, month])
+  /// `userId` is still what GET filters on (`userId IN visibleUserIds`), so it
+  /// keeps its index. It must stay equal to the category's owner — writes set
+  /// it from the resolved category rather than from the caller.
   @@index([userId, month])
 }
 
@@ -292,21 +307,19 @@ model RecurringTransaction {
 /// every caller of `visibleUserIds`/`effectiveBudgetOwnerId` had a third state
 /// to remember to check, and missing one would pool data on an invite nobody
 /// had accepted.
-/// Sharing changes what a query returns (which transactions are visible,
-/// whose categories/budgets are canonical), never who owns a row — no data
-/// is migrated when a Share is created or revoked.
+/// Sharing changes what a query returns — which transactions, categories and
+/// budgets are visible and editable. `visibleUserIds` is the single resolver
+/// for all three; Income is the one exception, visible but never editable by
+/// a partner (see that model).
 ///
-/// `budgetOwnerUserId` names whichever member's Category/Budget rows are
-/// canonical for both users. It defaults to the *sender* of the invite at
-/// creation (`Invite.creatorId`), but either member may change it afterward.
-/// Note that default is the only remaining trace of who started the share —
-/// there is no initiator column, because nothing needed one.
-///
-/// `showBothBudgets` widens what is *read*: when true, both members'
-/// Category/Budget rows are returned, and a transaction may be filed under
-/// either member's category. It does not widen what is *written* — creating,
-/// renaming or deleting a category and setting a limit still go to
-/// `budgetOwnerUserId` only, so the owner stays the one write target.
+/// **Creating and ending a share DO migrate data**, unlike every earlier
+/// version of this model. Under a share there is one set of categories, so
+/// redeeming a code merges same-named categories into one row and ending a
+/// share duplicates the set back to both members — see `src/household.ts`.
+/// There is deliberately no `budgetOwnerUserId`/`showBothBudgets` any more:
+/// those made reads span both members while writes went to one, which is the
+/// asymmetry this merge exists to remove. Ownership of a *category* is now an
+/// implementation detail; attribution lives on the transaction.
 ///
 /// **The two members are stored normalized**: `userLoId` always holds the
 /// lesser user id. That is what makes `@@unique([userLoId, userHiId])` mean
@@ -329,14 +342,11 @@ model Share {
   /// The lesser of the two member ids; see the normalization note above.
   userLoId          Int
   /// The greater of the two member ids.
-  userHiId          Int
-  budgetOwnerUserId Int
-  showBothBudgets   Boolean  @default(false)
-  createdAt         DateTime @default(now())
+  userHiId  Int
+  createdAt DateTime @default(now())
 
-  userLo      User @relation("ShareUserLo", fields: [userLoId], references: [id], onDelete: Cascade)
-  userHi      User @relation("ShareUserHi", fields: [userHiId], references: [id], onDelete: Cascade)
-  budgetOwner User @relation("ShareBudgetOwner", fields: [budgetOwnerUserId], references: [id], onDelete: Cascade)
+  userLo User @relation("ShareUserLo", fields: [userLoId], references: [id], onDelete: Cascade)
+  userHi User @relation("ShareUserHi", fields: [userHiId], references: [id], onDelete: Cascade)
 
   /// Back-reference for `User.activeShare`. Prisma will not compile the
   /// relation without it; nothing reads it.

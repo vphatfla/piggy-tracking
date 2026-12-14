@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import type { Invite, Share, UserProfile } from '../api'
+import type { Invite, Share, SharePreview } from '../api'
+import { formatMoney } from '../format'
 import { inputClasses } from '../ui'
 import { CheckIcon, CloseIcon } from './icons'
 import { Sheet } from './Sheet'
@@ -9,20 +10,26 @@ import { Sheet } from './Sheet'
  *  a route — the same primitive AddTransactionSheet uses, chosen over an
  *  inline disclosure because this isn't editing anything already on screen.
  *
- *  Two states. An active share shows who it's with and which member's budgets
- *  are canonical, with a control to flip that and a way to leave. No share
- *  shows both halves of starting one: generate a code to hand over, or enter a
- *  code somebody handed you. Both live on this one screen rather than behind a
- *  second menu entry, so this stays the whole story of sharing.
+ *  Two states. An active share shows who it's with and a way to leave — there
+ *  is nothing to configure, because a share now has one merged set of
+ *  categories that both members edit. (This screen used to carry a
+ *  You/Partner/Both picker for whose budgets were canonical; that whole
+ *  concept is gone.) No share shows both halves of starting one: generate a
+ *  code to hand over, or enter a code somebody handed you. Both live on this
+ *  one screen rather than behind a second menu entry, so this stays the whole
+ *  story of sharing.
  *
  *  Redeeming a code is what creates the Share — that is the consent, and it is
- *  the only path, which is why the old `{ partnerEmail }` endpoint is gone. */
+ *  the only path, which is why the old `{ partnerEmail }` endpoint is gone.
+ *  Because redeeming also *rewrites data* — same-named categories merge into
+ *  the sender's and the joiner's limits on them are discarded — entering a
+ *  code now shows that summary first and asks again. The code is not consumed
+ *  by the preview, so backing out leaves it usable. */
 export function SharePage({
   open,
   onClose,
-  user,
   share,
-  onChangeBudgetView,
+  onPreviewShare,
   onLeaveShare,
   invite,
   inviteStatus,
@@ -33,9 +40,10 @@ export function SharePage({
 }: {
   open: boolean
   onClose: () => void
-  user: UserProfile
   share: Share | null
-  onChangeBudgetView: (patch: { budgetOwnerUserId?: number; showBothBudgets?: boolean }) => Promise<void>
+  /** What joining would merge. Null when the code was rejected — the error is
+   *  already in `shareError`, so the form just stays put. */
+  onPreviewShare: (code: string) => Promise<SharePreview | null>
   onLeaveShare: () => Promise<void>
   invite: Invite | null
   inviteStatus: 'idle' | 'saving'
@@ -52,6 +60,10 @@ export function SharePage({
   const [confirmingLeave, setConfirmingLeave] = useState(false)
   const [codeInput, setCodeInput] = useState('')
   const [joining, setJoining] = useState(false)
+  /** The merge summary the user is being asked to accept, and the code it was
+   *  fetched for. Held together so Confirm cannot redeem a code the summary
+   *  was not about — the field stays editable behind the panel otherwise. */
+  const [pending, setPending] = useState<{ code: string; preview: SharePreview } | null>(null)
   const [copied, setCopied] = useState(false)
   /** Which half of the no-share screen the user picked. Starts at 'choosing'
    *  on every open, so both options are always offered first and only the one
@@ -76,6 +88,7 @@ export function SharePage({
     setMode('choosing')
     setCopied(false)
     setConfirmingLeave(false)
+    setPending(null)
     onClose()
   }
 
@@ -118,14 +131,31 @@ export function SharePage({
     if (!(await onCreateInvite())) setMode('choosing')
   }
 
+  /** Submitting the code now asks what joining would do rather than doing it.
+   *  A rejected code leaves the field exactly as typed, with the reason in
+   *  `shareError`, which is the same behaviour the direct join had. */
   async function handleJoin(e: React.FormEvent) {
     e.preventDefault()
     if (codeInput.length !== 8 || joining) return
     setJoining(true)
     try {
-      if (await onJoinWithCode(codeInput)) {
+      const preview = await onPreviewShare(codeInput)
+      if (preview) setPending({ code: codeInput, preview })
+    } finally {
+      setJoining(false)
+    }
+  }
+
+  /** The second step: the user has read the summary and agreed. Redeems the
+   *  code the summary was built from, never whatever is in the input now. */
+  async function handleConfirmJoin() {
+    if (!pending || joining) return
+    setJoining(true)
+    try {
+      if (await onJoinWithCode(pending.code)) {
         setCodeInput('')
         setMode('choosing')
+        setPending(null)
       }
     } finally {
       setJoining(false)
@@ -157,52 +187,6 @@ export function SharePage({
                 {share.partner.firstName} {share.partner.lastName}
               </p>
               <p className="truncate text-footnote text-label-tertiary">{share.partner.email}</p>
-            </div>
-
-            <div className="mx-4 border-t border-separator" />
-
-            <div className="px-4 py-3">
-              <p className="text-footnote text-label-secondary">Budgets and categories shown</p>
-              <div className="mt-2 flex gap-2">
-                {[
-                  {
-                    key: 'you',
-                    label: 'You',
-                    selected: !share.showBothBudgets && share.budgetOwnerUserId === user.id,
-                    patch: { budgetOwnerUserId: user.id, showBothBudgets: false },
-                  },
-                  {
-                    key: 'partner',
-                    label: share.partner.firstName,
-                    selected: !share.showBothBudgets && share.budgetOwnerUserId === share.partner.id,
-                    patch: { budgetOwnerUserId: share.partner.id, showBothBudgets: false },
-                  },
-                  // Leaves the owner alone: "both" widens what is shown, and
-                  // the last single pick stays the one writes land on.
-                  { key: 'both', label: 'Both', selected: share.showBothBudgets, patch: { showBothBudgets: true } },
-                ].map((opt) => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    role="radio"
-                    aria-checked={opt.selected}
-                    onClick={() => void onChangeBudgetView(opt.patch)}
-                    className={`flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-full px-4 text-subheadline font-semibold transition-colors duration-200 ease-out focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none ${
-                      opt.selected ? 'bg-accent/12 text-accent-text' : 'text-label-secondary hover:bg-surface'
-                    }`}
-                  >
-                    {opt.selected && <CheckIcon />}
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-              {share.showBothBudgets && (
-                <p className="mt-2 text-footnote text-label-tertiary">
-                  New categories and limits are added to{' '}
-                  {share.budgetOwnerUserId === user.id ? 'your' : `${share.partner.firstName}'s`} set. Pick{' '}
-                  {share.budgetOwnerUserId === user.id ? 'You' : share.partner.firstName}, then Both, to change that.
-                </p>
-              )}
             </div>
 
             <div className="mx-4 border-t border-separator" />
@@ -324,7 +308,77 @@ export function SharePage({
                 not hide this: see `mode`. */}
             {mode !== 'inviting' && (
             <div className="overflow-hidden rounded-card bg-surface-raised">
-              {mode === 'joining' ? (
+              {pending ? (
+                /* The merge, before it happens. Inline rather than a second
+                   Sheet: this is a step in the flow the user is already in,
+                   and stacking overlays is not the idiom anywhere here. */
+                <div className="space-y-3 p-4">
+                  <div>
+                    <p className="text-footnote text-label-secondary">Joining</p>
+                    <p className="mt-0.5 text-headline font-semibold text-label">
+                      {pending.preview.partner.firstName} {pending.preview.partner.lastName}
+                    </p>
+                  </div>
+
+                  {pending.preview.merged.length > 0 && (
+                    <div>
+                      <p className="text-footnote font-semibold text-label">Merged by name</p>
+                      <p className="mt-0.5 text-footnote text-label-secondary">
+                        {pending.preview.merged.map((c) => c.name).join(', ')}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* The one genuinely lossy part, so it is stated as plainly
+                      as the API behaves: their number wins, in every month. */}
+                  {pending.preview.limitsReplaced.length > 0 && (
+                    <div>
+                      <p className="text-footnote font-semibold text-danger-text">
+                        Your limits are replaced by theirs
+                      </p>
+                      <ul className="mt-0.5 space-y-0.5">
+                        {pending.preview.limitsReplaced.map((l) => (
+                          <li key={l.name} className="text-footnote text-label-secondary tabular-nums">
+                            {l.name} {formatMoney(l.yours)} →{' '}
+                            {l.theirs === null ? 'no limit' : formatMoney(l.theirs)}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {pending.preview.kept.length > 0 && (
+                    <div>
+                      <p className="text-footnote font-semibold text-label">Kept as they are</p>
+                      <p className="mt-0.5 text-footnote text-label-secondary">
+                        {pending.preview.kept.map((c) => c.name).join(', ')}
+                      </p>
+                    </div>
+                  )}
+
+                  <p className="text-footnote text-label-tertiary">
+                    Every transaction on both sides is kept.
+                  </p>
+
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPending(null)}
+                      className="flex min-h-11 flex-1 items-center justify-center rounded-full text-subheadline font-semibold text-label-secondary transition-colors duration-200 ease-out hover:bg-surface focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={joining}
+                      onClick={() => void handleConfirmJoin()}
+                      className="flex min-h-11 flex-1 items-center justify-center rounded-full bg-accent/12 text-subheadline font-semibold text-accent-text transition-opacity duration-200 ease-out disabled:opacity-60 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                    >
+                      {joining ? 'Joining…' : 'Join household'}
+                    </button>
+                  </div>
+                </div>
+              ) : mode === 'joining' ? (
                 <form onSubmit={(e) => void handleJoin(e)} className="space-y-2 p-4">
                   <label htmlFor="invite-code" className="block text-footnote text-label-secondary">
                     Enter the code they gave you
@@ -360,7 +414,7 @@ export function SharePage({
                       disabled={codeInput.length !== 8 || joining}
                       className="flex min-h-11 flex-1 items-center justify-center rounded-full bg-accent/12 text-subheadline font-semibold text-accent-text transition-opacity duration-200 ease-out disabled:opacity-60 focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
                     >
-                      {joining ? 'Joining…' : 'Join'}
+                      {joining ? 'Checking…' : 'Continue'}
                     </button>
                   </div>
                 </form>

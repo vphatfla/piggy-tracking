@@ -22,8 +22,8 @@ import {
   shareMessage,
   updateCategory,
   updateIncome,
+  previewShare,
   updateRecurringIncomeAmount,
-  updateShare,
   type Budget,
   type Category,
   type Income,
@@ -282,8 +282,8 @@ export function useDashboard(session: Session) {
   /** Everything the Share screen refetches after the sharing scope moves.
    *  `refresh()` already covers receipts/transactions/budgets/incomes; the two
    *  extras are the ones otherwise fetched once per session and therefore easy
-   *  to forget — the merchant autocomplete is share-scoped (`visibleUserIds`)
-   *  and the first-run budget nudge is owner-scoped (`effectiveBudgetOwnerId`). */
+   *  to forget — both the merchant autocomplete and the first-run budget nudge
+   *  are share-scoped (`visibleUserIds`). */
   function refetchForSharingChange() {
     return Promise.all([
       refresh(),
@@ -291,23 +291,6 @@ export function useDashboard(session: Session) {
       getMerchants(accessToken).then(setMerchants),
       getBudgetsExist(accessToken).then((r) => setHasAnyBudgets(r.exists)),
     ])
-  }
-
-  /** Which categories/budgets are shown, and which member is the write target,
-   *  actually change here — so, unlike the no-refetch-after-a-write rule
-   *  elsewhere in this file, categories and budgets genuinely need re-fetching.
-   *  The first-run nudge is scope-based too, so it is refreshed with them. */
-  async function onChangeBudgetView(patch: { budgetOwnerUserId?: number; showBothBudgets?: boolean }) {
-    if (!share) return
-    setShareError(null)
-    try {
-      setShare(await updateShare(accessToken, share.id, patch))
-      setCategories(await getCategories(accessToken))
-      setBudgets(await getBudgets(accessToken, month))
-      setHasAnyBudgets((await getBudgetsExist(accessToken)).exists)
-    } catch (e) {
-      setShareError(shareMessage(e))
-    }
   }
 
   /** Ends the share. Non-destructive — see deleteShare's own comment — but
@@ -354,10 +337,23 @@ export function useDashboard(session: Session) {
     }
   }
 
-  /** Redeeming is the consent, and it flips both sharing primitives at the same
-   *  moment — `visibleUserIds` pools the transactions while
-   *  `effectiveBudgetOwnerId` hands over the categories and budgets — so this
-   *  refetches rather than patching anything in place. */
+  /** What joining would do, for the confirmation screen. Does not create the
+   *  share and does not consume the code, so backing out costs nothing — but
+   *  it does spend a rate-limit attempt, which it shares with joining. */
+  async function onPreviewShare(code: string) {
+    setShareError(null)
+    try {
+      return await previewShare(accessToken, code)
+    } catch (e) {
+      setShareError(shareMessage(e))
+      return null
+    }
+  }
+
+  /** Redeeming is the consent, and it both pools the transactions and merges
+   *  the two category sets into one — a real write on both sides, not just a
+   *  change of scope — so this refetches rather than patching in place. The
+   *  user has already seen `onPreviewShare`'s summary of exactly that merge. */
   async function onJoinWithCode(code: string) {
     setShareError(null)
     try {
@@ -577,15 +573,20 @@ export function useDashboard(session: Session) {
     setExpandedCategoryId(null)
   }
 
-  /** Whether a transaction's category has a budget row of its own to sit on.
-   *  False two ways, and both land in the Uncategorised bucket: the category
-   *  was deleted (NULL), **or** it belongs to the share partner and the share
-   *  has stopped showing their set — a transaction filed under their category
-   *  while `showBothBudgets` was on outlives turning it back off. Keyed on
-   *  presence in `categories` rather than on NULL, because `budgetRows` maps
-   *  over `categories` and anything missing from it has nowhere else to appear.
-   *  The single predicate is what keeps the bucket's total and its drill-down
-   *  from disagreeing. */
+  /** Whether a transaction's category has a budget row of its own to sit on,
+   *  i.e. whether it still exists — a NULL `categoryId` means it was deleted,
+   *  and such spending lands in the Uncategorised bucket.
+   *
+   *  Still keyed on **presence in `categories`** rather than on NULL alone,
+   *  even though the second way this used to go false is gone (a transaction
+   *  filed under the partner's category while `showBothBudgets` was on, after
+   *  the flag was turned back off — both that flag and the owner concept have
+   *  been removed). The predicate stays as it is because `budgetRows` maps
+   *  over `categories`, so anything missing from that list has nowhere else to
+   *  appear, and because it is the *single* predicate shared by the bucket's
+   *  total and its drill-down. Keying those two separately is how they drift,
+   *  and anything that adds a new way for a category to leave the client's
+   *  scope has to pass through here. */
   const shownCategoryIds = new Set(categories.map((c) => c.id))
   const hasBudgetRow = (categoryId: number | null) =>
     categoryId !== null && shownCategoryIds.has(categoryId)
@@ -753,19 +754,6 @@ export function useDashboard(session: Session) {
   // is correct; being silent about it was not.
   const canAdd = Boolean(merchant.trim() && amount.trim() && date) && selectedCategory !== null
 
-  // Who writes land on, and — only while the share shows both members' sets —
-  // a label per category owner. Categories the caller may not edit (the other
-  // member's, in Both mode) are what the budget editor lists read-only.
-  const budgetOwnerId = share?.budgetOwnerUserId ?? user.id
-  const ownerLabels =
-    share?.showBothBudgets
-      ? new Map<number, string>([
-          [user.id, 'You'],
-          [share.partner.id, share.partner.firstName],
-        ])
-      : null
-  const categoryOwnerLabel = (c: Category) => ownerLabels?.get(c.userId) ?? null
-
   // **The one place the pre-tax filter lives.** A pre-tax row is money that
   // never passed through the take-home figure Income records, so it must be
   // absent from every net number on this screen — the month total, the
@@ -875,9 +863,7 @@ export function useDashboard(session: Session) {
     share,
     sharingOpen,
     setSharingOpen,
-    onChangeBudgetView,
-    budgetOwnerId,
-    categoryOwnerLabel,
+    onPreviewShare,
     onLeaveShare,
     invite,
     inviteStatus,

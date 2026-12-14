@@ -93,9 +93,13 @@ Two facts worth knowing regardless of where it runs:
   `/app/piggy-tracking` with no trailing slash is a real URL people type, and
   a wildcard route for `/app/piggy-tracking/*` alone does not match it —
   whatever serves this app needs both.
-- **Production sits behind a CDN that caches.** A deploy reaching the host has
-  not necessarily reached the browser — see `frontend/CLAUDE.md` § Cache
-  headers before debugging a change that "didn't ship".
+- **There is no CDN in front of production any more.** The current host serves
+  the build directly through a reverse proxy, so a deploy that reaches the
+  host *has* reached the browser, modulo the browser's own cache and the
+  service worker. That was not true under CloudFront (see § History below),
+  and the cache-header rule in `frontend/CLAUDE.md` still matters regardless —
+  it is about which filenames may be cached immutably, not about who caches
+  them. If a CDN is ever put back, restore the purge step with it.
 
 **The backend writes log files to `/app/logs` in its container
 (`backend/CLAUDE.md` § Logging) — the ops repo's compose overlay needs its
@@ -161,11 +165,9 @@ re-deriving them from the code is slower than reading this.
 Shipped: spending dates, the month view with optional sorting, categories with
 an inline-create picker (renamed and deleted from the budget editor),
 tap-to-expand editing and deletion, per-category monthly budgets with a
-spent-vs-limit breakdown, household sharing (pairwise, transactions pooled
-and jointly editable, categories/budgets canonical-merged — or *both* sets
-shown at once with `Share.showBothBudgets`, which widens reads only: writes
-still land on `budgetOwnerUserId` alone, so there is one write target and no
-cross-user edit path. See the `Share` model, `src/sharing.ts`, and
+spent-vs-limit breakdown, household sharing (pairwise, with transactions,
+categories *and* budgets all pooled and jointly editable through one
+resolver — see the `Share` model, `src/sharing.ts`, `src/household.ts` and
 `docs/sharing.md`), and income tracking — one-time or recurring,
 visible to a share partner but never merged or partner-editable (the
 opposite call from budgets; see `docs/income.md`), and merchant autocomplete in
@@ -198,12 +200,41 @@ passes it over out-of-band, and the other redeems it — redeeming *is* the
 consent. The `{ partnerEmail }` endpoint that used to create a live share on
 the spot is gone; it asked nobody, and 404ing on an unknown address made it an
 email-enumeration oracle. The pending state lives in `Invite` rather than as a
-`status` on `Share`, which is what keeps `visibleUserIds` and
-`effectiveBudgetOwnerId` free of a third state to check. There is deliberately
+`status` on `Share`, which is what keeps `visibleUserIds` free of a third
+state to check. There is deliberately
 no way to refresh a live code — only to remove it — because a code already
 handed to someone must not stop working when its sender reopens the screen.
 `docs/sharing.md` carries the arithmetic behind the code length and the
 rate limiter, and the locking argument; read it before changing either.
+
+**A share is one household with one set of categories.** `Share` used to carry
+a `budgetOwnerUserId` whose Category/Budget rows were canonical plus a
+`showBothBudgets` that widened reads to both members while writes still went to
+the owner — which is why the app once had owner labels on categories, read-only
+rows in the budget editor, and a three-way "whose budgets are shown" setting.
+Both columns are gone. Category and Budget are now scoped by `visibleUserIds`
+for reads *and* writes, exactly as Transaction already was, so there is one
+sharing resolver instead of three and `Category.userId` grants no permission.
+
+Three consequences worth carrying:
+
+- **Creating and ending a share migrate data**, which no earlier version did.
+  Redeeming merges same-named categories into the *sender's* (key is
+  `(lower(name), preTax)` — never the name alone, or pre-tax money files on the
+  wrong side), re-pointing the other member's spending first and deleting the
+  duplicate second; `ON DELETE SET NULL` makes the reverse order silently turn
+  real spending into "Uncategorised". Ending a share duplicates the set back to
+  both members and re-points each one's own rows, because otherwise a
+  transaction would point at a category outside its owner's scope — in the
+  database, absent from every read, its money missing from the month.
+- **`Budget`'s unique is `(categoryId, month)`**, not the old triple including
+  `userId`. Once either member can set a limit, the triple stores one row each.
+  `Budget.userId` must stay equal to the category's owner, so `PUT` takes it
+  from the resolved category rather than the token.
+- **Joining shows a preview first** (`POST /api/shares/preview`), because
+  redeeming discards the joiner's limits on every merged category. That route
+  is mounted on the *same* rate-limiter instance as redeeming — a second
+  instance would be a second brute-force budget against an 8-digit code.
 
 A **Money Flow** view — a Sankey diagram, the third option on the dashboard's
 Budgets/List toggle — shows the month's income sources flowing into a single

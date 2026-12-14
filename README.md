@@ -102,8 +102,8 @@ main does not deploy anything.
 | POST   | `/api/invites`           | bearer | Your live invite code, minting one if you have none. Idempotent while live — there is no refresh. `409` if you are already sharing |
 | GET    | `/api/invites/me`        | bearer | `{ code, expiresAt }`, or `null`                      |
 | DELETE | `/api/invites/me`        | bearer | `204`. Cancels your invite, whether or not you had one |
-| PATCH  | `/api/shares/:id`        | bearer | `{ budgetOwnerUserId?, showBothBudgets? }` — picks which member's categories/budgets are the write target, and whether both members' are shown |
-| DELETE | `/api/shares/:id`        | bearer | `204`. Revokes the share; no rows migrate back        |
+| POST   | `/api/shares/preview`    | bearer | `{ code }` — what redeeming would merge, without redeeming it. Does **not** consume the code; shares one rate-limit budget with `POST /api/shares`. Same `404`/`409`/`429` answers |
+| DELETE | `/api/shares/:id`        | bearer | `204`. Ends the share, duplicating the household's categories and limits back to both members |
 | GET    | `/api/incomes`           | bearer | `?month=YYYY-MM` (required) — income effective that month, for the caller and any share partner |
 | POST   | `/api/incomes`           | bearer | `{ source, amount, type: "ONE_TIME"\|"RECURRING", month }` |
 | PATCH  | `/api/incomes/:id`       | bearer | `{ source? }` in place, or `{ amount, effectiveMonth }` to forward-edit a `RECURRING` row |
@@ -230,8 +230,10 @@ Eight tables. Three come from the `replace_note_with_core_models` migration:
   deleted", not "the user skipped it". Categories carry no budget column —
   limits are per-month rows in a separate model, see `docs/budgets.md`.
 
-- **Budget** — one spending limit for one `(userId, categoryId, month)`
-  (`add_budget_table` migration), unique on that triple. `month` is a
+- **Budget** — one spending limit for one `(categoryId, month)`
+  (`add_budget_table` migration), unique on that pair: either member of a
+  share may set a limit, so keying it on the caller too would store one row
+  each. `month` is a
   `VARCHAR(7)` `"YYYY-MM"`, not a DATE — it compares with `<=` exactly as the
   inheritance lookup needs and carries no timezone. Rows are sparse and inherit
   forward, which is why this is a table and not a column on Category: a single
@@ -243,10 +245,11 @@ Eight tables. Three come from the `replace_note_with_core_models` migration:
   cascades, so removing an account ends every session.
 
 - **Share** — pairwise household sharing: its existence is the active state,
-  there is no pending/accepted status. `budgetOwnerUserId` names whichever
-  member's categories and budgets are canonical for both (`showBothBudgets`
-  additionally shows both sets, read-only for the non-owner's). A user may have at
-  most one active share. See `backend/CLAUDE.md`.
+  there is no pending/accepted status. A share has **one** set of categories
+  and budgets, which both members read and write — redeeming the code merges
+  same-named categories into the sender's, and ending the share duplicates the
+  set back to each member. A user may have at most one active share. See
+  `backend/CLAUDE.md` and `docs/sharing.md`.
 
 - **Income** — a user's income, one-time or recurring. Visible to a share
   partner but never merged into theirs or editable by them — the opposite

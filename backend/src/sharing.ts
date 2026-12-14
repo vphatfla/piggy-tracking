@@ -23,40 +23,32 @@ export const activeShareWhere = (userIds: number[]) => ({
 /** The caller's share, or null. A row's mere existence means the share is
  *  live: the pending state lives in `Invite`, and ending a share deletes the
  *  row rather than flagging it. See schema.prisma. */
-async function activeShare(userId: number) {
+export async function activeShare(userId: number) {
   return prisma.share.findFirst({
     where: { OR: [{ userLoId: userId }, { userHiId: userId }] },
   })
 }
 
-/** Which user ids a caller's transaction queries should include. Unshared,
- *  that is just themself; under an active share, both members — this is
- *  the one change that makes two people see and edit the same transactions.
+/** Which user ids a caller's queries should include. Unshared, that is just
+ *  themself; under an active share, both members.
+ *
+ *  **This is the only sharing resolver.** It used to be one of three: Category
+ *  and Budget resolved through a `budgetOwnerUserId` whose rows were canonical
+ *  for both members, with reads optionally widened to both and writes never
+ *  widened at all. That asymmetry was the whole source of the feature's
+ *  complexity — owner labels, read-only rows in the budget editor, a
+ *  three-way "whose budgets are shown" setting — and it is gone. Categories
+ *  are merged when the share is created (`src/household.ts`), so one name is
+ *  one row and there is nothing left to disambiguate.
+ *
+ *  Income is the one remaining exception, and it is a narrowing rather than a
+ *  widening: its writes check `authedUserId` directly, so a partner sees an
+ *  income row but can never edit it. See `routes/incomes.ts`.
+ *
  *  Deliberately returns ids for an `IN` filter rather than resolving rows
  *  itself, so every call site stays a single indexed query. */
 export async function visibleUserIds(userId: number): Promise<number[]> {
   const share = await activeShare(userId)
   if (!share) return [userId]
   return [share.userLoId, share.userHiId]
-}
-
-/** Which users' Category/Budget rows a caller may *read*, and which one of them
- *  is the write target. Unshared: just themself. Shared: the budget owner, or
- *  both members when the share has `showBothBudgets` on. `ownerId` is always
- *  `effectiveBudgetOwnerId` and is the only id a write may use; `userIds` only
- *  widens reads and the "may a transaction be filed here" check. */
-export async function budgetScope(userId: number): Promise<{ ownerId: number; userIds: number[] }> {
-  const share = await activeShare(userId)
-  if (!share) return { ownerId: userId, userIds: [userId] }
-  const ownerId = share.budgetOwnerUserId
-  return { ownerId, userIds: share.showBothBudgets ? [share.userLoId, share.userHiId] : [ownerId] }
-}
-
-/** Whose Category/Budget rows are canonical for this caller. Unshared, that
- *  is themself; under an active share, whichever member `budgetOwnerUserId`
- *  names — "there should only be one budget type" from a share, not two
- *  independent sets that happen to be visible to both people. */
-export async function effectiveBudgetOwnerId(userId: number): Promise<number> {
-  const share = await activeShare(userId)
-  return share ? share.budgetOwnerUserId : userId
 }

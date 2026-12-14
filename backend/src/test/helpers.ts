@@ -55,3 +55,27 @@ export function useTestUsers() {
     return { user, accessToken, auth: `Bearer ${accessToken}` }
   }
 }
+
+/** Puts two test users into an active share, directly — the Share row plus the
+ *  `activeShareId` claim on both members, which is what `POST /api/shares`
+ *  does after redeeming a code.
+ *
+ *  **Deliberately bypasses the invite/redeem flow.** Two reasons. The redeem
+ *  route is rate-limited to 30 attempts per hour *globally*, and those counters
+ *  are module-level (see `resetRateLimits`), so a suite that redeemed a real
+ *  code per test would start answering 429 partway through a run. And the
+ *  merge that redemption performs is the subject of its own spec — a test
+ *  about what two sharing people can edit should start from a share, not from
+ *  the thing that creates one.
+ *
+ *  No cleanup of its own: the Share row cascades from either User, which
+ *  `useTestUsers` already deletes. */
+export async function shareUsers(aId: number, bId: number) {
+  const [userLoId, userHiId] = [aId, bId].sort((x, y) => x - y)
+  const share = await prisma.share.create({ data: { userLoId, userHiId } })
+  await prisma.user.updateMany({
+    where: { id: { in: [aId, bId] } },
+    data: { activeShareId: share.id },
+  })
+  return share
+}

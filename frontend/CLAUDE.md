@@ -291,13 +291,19 @@ Don't relax any of the `no-cache` paths to a long TTL "for performance" — for
 `sw.js` in particular that is how a PWA update stops reaching installed
 clients, and it is the opposite of the win it looks like.
 
-**An origin header is not enough on its own.** Production sits behind a
-**CDN**, which keeps serving what it has until something tells it to re-ask.
-A deploy that reaches the origin has not necessarily reached the browser. If
-a change is live on the origin but not on the site, compare `curl -sI`
-against the live URL — an `age:` or `last-modified:` that disagrees with the
-file on the origin is this failure, and it needs a CDN cache purge, not
-another deploy.
+**There is no CDN in front of production any more**, so the headers above are
+the whole story: the host serves the build through a reverse proxy and a
+deploy that reaches the host reaches the browser. What is left between the two
+is the browser's own cache and, more often, **a stale service worker** — the
+same thing that makes a change "not show up" in dev. Hard-reload or unregister
+it before looking further.
+
+This paragraph used to describe a CloudFront distribution that kept serving
+what it had until it was purged, where a deploy reaching the origin had *not*
+necessarily reached anyone. If a CDN is ever reintroduced, that failure comes
+back with it: compare `curl -sI` against the live URL, and an `age:` or
+`last-modified:` disagreeing with the file on the origin means a purge is
+needed, not another deploy.
 
 ## Backend calls
 
@@ -447,13 +453,13 @@ an inline text field — Escape or an empty save cancels, and Enter is
 intercepted so it saves the category rather than submitting the transaction
 form it sits inside.
 
-**Same-named categories are merged by name in this dropdown.** Under
-`showBothBudgets`, `GET /api/categories` returns both members' rows, and
-since each person creates their own "Groceries" independently (`Category` is
-`@@unique([userId, name])`, not shared), the raw list has real duplicates.
-`CategorySelect` collapses each name to one option before grouping by owner —
-see § Account menu's "Both" paragraph for the representative-picking rule and
-why `BudgetEditor` deliberately does **not** do this.
+**This dropdown no longer dedupes, and that is deliberate.** It used to
+collapse same-named categories into one option and pick a representative,
+because a share returned both members' rows and each person had made their own
+"Groceries". The server now merges them when the share is created
+(`docs/sharing.md` § The merge), so one name is one row by the time this
+renders. A duplicate arriving anyway is *shown* rather than masked — visible
+and fixable beats silently hidden. The only grouping left is pre-tax vs net.
 
 **The selected category is derived during render, not stored by an effect:** an
 explicit pick wins, otherwise the most recent categorised transaction in the
@@ -820,31 +826,33 @@ are shown, and a way to leave; without one, both halves of starting one —
 generate an 8-digit code to hand over, or enter a code somebody handed you.
 Redeeming is what creates the share.
 
-**"Budgets and categories shown" is a three-way pick: You | Partner | Both.**
-The first two set `budgetOwnerUserId`; "Both" sets `showBothBudgets` and
-deliberately **leaves the owner alone**, because the owner is still the single
-write target — widening the view must not silently move where edits land. So
-under "Both" the non-owner's categories are visible but not editable, and the
-budget editor lists them read-only rather than pretending otherwise. Switching
-the owner is how you edit the other side.
+**There is nothing to configure on an active share**, which is a deliberate
+reduction. This screen used to carry a three-way **You | Partner | Both** pick
+for whose categories and budgets were shown, backed by `Share.budgetOwnerUserId`
+and `Share.showBothBudgets`. Both columns are gone: a share has one merged set
+of categories that both members edit. Deleted along with them —
+`categoryOwners.ts` and its `labelFor`/`budgetOwnerId` context, the
+`readOnlyCategories` half of `BudgetEditor`, and `CategorySelect`'s
+merge-by-name pass. `docs/sharing.md` § The merge has the argument.
 
-That mode is also why `categoryOwners.ts` exists at the root: both people
-usually have a "Groceries", so a bare name is ambiguous once both sets are on
-screen. It carries a `labelFor` through context — the pickers sit several
-components below the dashboard and all need the same answer — and returns
-`null` when no label is needed (unshared, or showing one member's set), where a
-label would be noise.
+**Joining is now two steps: preview, then confirm.** Redeeming rewrites data —
+same-named categories collapse into the sender's and the caller's limits on
+them are discarded — so submitting a code calls `previewShare` and renders what
+would happen (merged / limits replaced / kept) before `onJoinWithCode` runs.
+Three details worth keeping:
 
-The context also carries `budgetOwnerId`, for a different job: `CategorySelect`
-(the add-transaction and edit-row picker) uses it to **merge** same-named
-categories into one option rather than just labelling them — two "Groceries"
-rows reading as one is the fix, a label on each would still be two rows. The
-representative shown is whichever sibling is already selected (so a value
-handed in by merchant autocomplete, which can resolve to either duplicate's
-id, never goes blank), otherwise the budget owner's copy. **`BudgetEditor`
-does not merge** — it's the one place a rename, delete, or limit needs an
-unambiguous target, so it keeps listing both members' rows separately
-(owner's editable, partner's read-only via `readOnlyCategories`).
+- The panel is an **inline step in the same card**, not a second `Sheet`.
+  Stacking overlays is not the idiom anywhere in this app, and this is a step
+  in a flow the user is already inside.
+- The confirmation holds the **code it was fetched for**, not the live input,
+  so Confirm cannot redeem something the summary was not about.
+- The limits section renders the actual numbers (`$300.00 → $400.00`, or
+  `→ no limit`). "Your limits change" without them is not informed consent, and
+  it is the one genuinely lossy part of joining.
+
+Previewing does **not** consume the code, so backing out costs nothing — but it
+does spend a rate-limit attempt, because the server mounts preview and redeem
+on one limiter instance on purpose (`docs/sharing.md`).
 
 Two things in there are deliberate and will look like oversights. The code's
 expiry renders as an **absolute wall-clock time, never a countdown** — `Sheet`
@@ -1109,6 +1117,12 @@ specs — `npm run typecheck` runs both**, exactly as the backend does.
 - A spec for a hook (`useDashboard.canAdd.test.ts`) stubs the whole `../api`
   module. `useDashboard` fires eight requests on mount, none of them relevant
   to a derived boolean.
+- `SharePage.test.tsx` covers the preview-then-confirm join flow: that
+  submitting a code previews rather than joins, that the limits being replaced
+  are rendered with their actual numbers, that confirming redeems the
+  *previewed* code, and that an active share offers nothing to configure.
+  `test/factories.ts` gained `aShare` and `aSharePreview` alongside
+  `aCategory`.
 
 **The bar: a new spec must fail against the unfixed code.** Both of these were
 checked that way — reverting the source and leaving the specs in place failed

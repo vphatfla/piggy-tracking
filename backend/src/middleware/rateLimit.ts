@@ -4,6 +4,23 @@ import { authedUserId } from './auth.ts'
 
 type Window = { count: number; resetAt: number }
 
+/** Every live limiter's reset, registered at construction. */
+const resettable: Array<() => void> = []
+
+/** Clears every limiter's counters. **For tests only**, and it exists because
+ *  the counters are module-level: a limiter is created once when its router is
+ *  imported, so without this a spec suite redeeming invites over HTTP shares
+ *  one 30-per-hour global budget across every test in the worker and starts
+ *  answering 429 partway through a run — a failure that depends on file order.
+ *  Call it in a `beforeEach`.
+ *
+ *  Not exposed over HTTP and never called by application code. The production
+ *  path has no reset by design: a window that an attacker could clear is not a
+ *  rate limit. */
+export function resetRateLimits(): void {
+  for (const reset of resettable) reset()
+}
+
 const bump = (w: Window | undefined, now: number, windowMs: number): Window =>
   !w || w.resetAt <= now
     ? { count: 1, resetAt: now + windowMs }
@@ -44,6 +61,12 @@ export function rateLimit({
 }) {
   const users = new Map<number, Window>()
   let all: Window = { count: 0, resetAt: 0 }
+
+  // Registered so a test can clear every limiter at once — see resetRateLimits.
+  resettable.push(() => {
+    users.clear()
+    all = { count: 0, resetAt: 0 }
+  })
 
   return function limit(req: Request, res: Response, next: NextFunction): void {
     const now = Date.now()

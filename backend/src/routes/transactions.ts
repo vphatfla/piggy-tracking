@@ -15,7 +15,7 @@ import {
 import { authedUserId, requireAuth } from '../middleware/auth.ts'
 import { prisma } from '../prisma.ts'
 import { ensureGenerated } from '../recurring.ts'
-import { budgetScope, visibleUserIds } from '../sharing.ts'
+import { visibleUserIds } from '../sharing.ts'
 
 export const transactionsRouter = Router()
 
@@ -122,9 +122,9 @@ transactionsRouter.post('/', async (req, res, next) => {
 
     // Required here even though the column is nullable: every transaction the
     // app creates is categorised, while NULL is reserved for rows whose
-    // category was later deleted. Checked against the share's canonical
-    // budget owner, not the caller directly — a shared category belongs to
-    // whichever member is `budgetOwnerUserId`, not necessarily the poster.
+    // category was later deleted. Checked against the household rather than
+    // the caller directly — under a share a category may have been created by
+    // either member, and both file against the same set.
     const categoryId = requiredInt(req.body, 'categoryId')
     const category = await usableCategory(userId, categoryId)
 
@@ -175,12 +175,13 @@ transactionsRouter.post('/', async (req, res, next) => {
 
 /** Resolves a category the caller may file a transaction under, or throws.
  *  Shared by POST and PATCH: the foreign key proves the category exists, not
- *  whose it is. "May file under" is the share's read scope — the budget owner's
- *  categories, or both members' when the share shows both — which is wider than
- *  who may edit the category (the owner only; see categories.ts). */
+ *  whose it is. "May file under" is the household — the same scope that may
+ *  rename and delete it (see categories.ts), which is the whole point of the
+ *  merge: there is one set of categories and no narrower write scope inside
+ *  it. */
 export async function usableCategory(userId: number, categoryId: number) {
   const category = await prisma.category.findFirst({
-    where: { id: categoryId, userId: { in: (await budgetScope(userId)).userIds } },
+    where: { id: categoryId, userId: { in: await visibleUserIds(userId) } },
     select: { id: true, name: true, preTax: true },
   })
   if (!category) throw new HttpError(404, `No category with id ${categoryId}`)
