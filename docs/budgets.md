@@ -36,7 +36,7 @@ model Budget {
   user     User     @relation(fields: [userId],     references: [id], onDelete: Cascade)
   category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
 
-  @@unique([userId, categoryId, month])
+  @@unique([categoryId, month])
   @@index([userId, month])
 }
 ```
@@ -45,11 +45,27 @@ model Budget {
 
 - **`categoryId` is NOT NULL and must stay that way.** The tempting extension is
   a nullable `categoryId` meaning "the overall budget". It does not work:
-  Postgres treats NULLs as distinct in a unique index, so
-  `@@unique([userId, categoryId, month])` would accept two overall budgets for
-  the same month without complaint. The constraint would look correct and
-  enforce nothing. If an overall cap is ever wanted, add a separate model or a
-  partial unique index — never a nullable FK.
+  Postgres treats NULLs as distinct in a unique index, so the unique would
+  accept two overall budgets for the same month without complaint. The
+  constraint would look correct and enforce nothing. If an overall cap is ever
+  wanted, add a separate model or a partial unique index — never a nullable FK.
+
+- **The unique key is `(categoryId, month)`, and `userId` is not in it.** It was
+  `(userId, categoryId, month)` until household sharing merged the two members'
+  categories into one set. At that point either member could set a limit, and
+  the triple happily stored one row *each* for the same category-month — two
+  limits, with the inheritance lookup resolving to whichever its `ORDER BY`
+  reached first. Nothing errored; the budget simply showed a number the other
+  person had not set.
+
+  `categoryId` already determines the owner, so dropping `userId` from the key
+  loses nothing and makes "one limit per category per month" a database fact.
+  The column stays, because `GET /api/budgets` filters on
+  `userId IN visibleUserIds`, and it **must keep equalling the category's
+  owner** — `PUT` reads the id off the resolved category rather than the access
+  token for exactly that reason. Write the caller there instead and the row
+  reads correctly for as long as the share lasts, then vanishes from the
+  category owner's view the moment it ends.
 
 - **`month` is `VARCHAR(7)`, not a DATE.** `"2026-09"` sorts lexicographically
   and compares with `<=` exactly as the inheritance lookup needs, carries no

@@ -26,10 +26,9 @@ created.
 
 ## Why `Invite` is a separate model and not a `status` on `Share`
 
-`visibleUserIds` and `effectiveBudgetOwnerId` in `src/sharing.ts` are the two
-functions that decide what every request can see. A `status` column on `Share`
-would mean both of them, and every place that queries a share, need to remember
-a third state. Miss one and the app pools real financial data on an invite
+`visibleUserIds` in `src/sharing.ts` is the function that decides what every
+request can see. A `status` column on `Share` would mean it, and every place
+that queries a share, need to remember a third state. Miss one and the app pools real financial data on an invite
 nobody accepted. That is the worst available failure, so the design makes it
 unrepresentable instead: **a `Share` row exists only after consent**, so its
 mere presence is the whole of the state. Nothing in either resolver had to
@@ -106,11 +105,10 @@ conflict" and both insert.
 
 **Mutual redemption.** Ada and Bea each generate a code and send it to the
 other, neither realising. Both tap Join at once. Both reads return zero rows;
-both insert. Two active shares for the same pair, with *opposite*
-`budgetOwnerUserId`. `activeShare()` is a `findFirst` with no `ORDER BY`, so
-`effectiveBudgetOwnerId(Ada)` then returns Bea on one request and Ada on the
-next, and Ada's categories flip between households on every refresh. No error,
-nothing logged.
+both insert. Two active shares for the same pair — and `activeShare()` is a
+`findFirst` with no `ORDER BY`, so every share-aware read resolves against
+whichever row Postgres returns that time. Both redemptions also run a merge,
+so the two category sets are collapsed twice. No error, nothing logged.
 
 **Two codes, one redeemer.** Bea and Cal both send codes to Ada; Ada redeems
 both at once (two tabs, or a retry on a slow network). Ada ends up in two
@@ -253,35 +251,113 @@ would have broken both.
   A countdown needs a timer inside a sheet that stays mounted, and would still
   be read stale.
 
-## Showing both members' budgets (`showBothBudgets`)
+## The merge: one household, one set of categories
 
-`Share.showBothBudgets` (default false) lets both people see both category
-sets at once instead of flipping `budgetOwnerUserId` back and forth. It is a
-**read** widening only: `budgetScope()` in `src/sharing.ts` returns both ids for
-the category/budget GETs and for the "may a transaction be filed under this
-category" check, and every category or budget *write* still resolves through
-`effectiveBudgetOwnerId`. A flag rather than a nullable owner, so the owner
-stays the single, always-defined write target. Names collide — both people
-tend to have "Groceries" — and the two surfaces that show both sets handle it
-differently: the budget editor labels each row with its owner and lists the
-other member's read-only, since renaming/deleting/setting a limit needs an
-unambiguous target; the transaction-entry and edit-row picker instead merges
-same-named rows into one option (`frontend/CLAUDE.md`'s Categories and
-Account menu sections), since there a user picking "Groceries" doesn't care
-which of two identical-looking rows it resolves to.
+**Superseded design.** `Share` used to carry `budgetOwnerUserId` — whichever
+member's Category/Budget rows were canonical — plus a `showBothBudgets` flag
+that widened the category/budget GETs to both members while every *write* still
+resolved through the owner. Both columns are gone, and this section records why,
+because the replacement costs a data migration and that has to look deliberate.
 
-**The trap it opens, and how the dashboard closes it.** Turning the flag off
-does not un-file anything: a transaction filed under the partner's category
-while it was on keeps pointing there, so the client can now hold a transaction
-whose category is not in its own `categories` list. The month breakdown maps
-over `categories`, so that spending has no row of its own — and the
-Uncategorised bucket used to catch only `categoryId === null`, which meant the
-per-category rows silently stopped adding up to the month total. Measured at
-12.50 missing out of 17.50 on a two-user test before the fix.
+### What was wrong with an owner
 
-So the bucket is keyed on **"not in `categories`"** rather than on NULL (see
-`hasBudgetRow` in `useDashboard.ts`), which catches both the deleted-category
-case it was built for and this one. The drill-down shares that single predicate
-deliberately: keying the total and its contents separately is how they drift.
-Anything that adds a third way for a transaction's category to leave the
-client's scope has to pass through the same predicate.
+The owner model made reads and writes disagree, and every consequence of that
+landed on the user:
+
+- The partner's categories rendered **read-only**, with "switch the owner on the
+  Share screen" as the documented way to edit them.
+- A three-way **You | Partner | Both** setting existed to choose between them,
+  which required understanding that the app had two category sets at all.
+- Both people normally have a "Groceries", so showing both sets meant showing
+  the same word twice. Two surfaces then disambiguated it *differently*: the
+  budget editor labelled each row with its owner (it needs an unambiguous
+  rename/delete target) while the transaction picker merged same-named rows into
+  one option (there nobody cares which of two identical rows it resolves to).
+- Turning the flag back off did not un-file anything, so the client could hold a
+  transaction whose category was no longer in its own list — spending with no row
+  in the breakdown, which silently stopped adding up to the month total.
+  Measured at 12.50 missing out of 17.50 on a two-user test.
+
+None of that was a bug in the implementation. It was the owner concept being
+visible, and the fixes were all mitigations for showing users something that
+should never have been theirs to think about: **attribution belongs on the
+transaction** (`ownerName` already carries it), not on the label it is filed
+under.
+
+### What replaced it
+
+One set. Category and Budget are scoped by `visibleUserIds` for reads *and*
+writes, exactly as Transaction is, so `visibleUserIds` is now the only sharing
+resolver. `Category.userId` records who created a row and grants nothing.
+
+Duplicates are removed **once, when the code is redeemed**, rather than papered
+over on every read:
+
+- The merge key is `(lower(name), preTax)`. `preTax` is in the key, never just
+  the name: across a share one member's net "Retirement" and the other's pre-tax
+  one are reachable, and merging them would file money on the wrong side of the
+  take-home line — see `docs/income.md`.
+- **The invite's sender wins every collision**: their spelling survives and
+  their limits stay. The joiner's duplicate category is deleted after its
+  spending is re-pointed, and `ON DELETE CASCADE` takes its budget rows with it.
+- The joiner's categories with no counterpart are left alone. Both members see
+  them from then on, limits intact.
+
+Two ordering facts in `src/household.ts` that are easy to get wrong:
+
+1. **Re-point before deleting.** `Transaction.categoryId` and
+   `RecurringTransaction.categoryId` are `ON DELETE SET NULL`, so deleting a
+   loser first blanks the very rows being moved — real spending becomes
+   "Uncategorised" and a pre-tax row silently rejoins the month's net total.
+2. **Budget rows are never re-pointed**, only cascaded away with their category.
+   That is what "the sender's limits win" means mechanically, and it is also why
+   the merge cannot violate `@@unique([categoryId, month])`: no budget row ever
+   changes category.
+
+### Ending a share migrates data too
+
+This is the half that is easy to forget. While shared, a member's transactions
+may be filed under a category the *other* member created. Once `visibleUserIds`
+narrows back to one id, those rows point at a category outside the owner's
+scope — present in the database, absent from every read, and their money
+missing from the month. It is the same silent-shortfall failure the old
+`showBothBudgets` flag produced, arriving by a different route.
+
+So `splitHousehold` gives **each member their own copy of the whole set**,
+limits included, and re-points their own spending onto it. Both people keep
+every transaction either of them entered. Upserted on `(userId, name)`, so it is
+idempotent.
+
+The money-conservation assertion is the one that matters: sum every
+transaction before a merge and after the split that follows it, and the totals
+must match. `src/routes/householdMerge.test.ts` does exactly that.
+
+### Before deploying the backfill
+
+`docs/merge-preflight.sql` is a read-only report of what the
+`20261213170000_merge_household_categories` migration would do to an existing
+database: which categories merge, **which limits are discarded**, which
+same-name/opposite-side pre-tax pairs are deliberately left alone, and the
+totals to compare afterwards. Run it against the live database before the
+deploy — it only works *before*, since it reads the column the migration drops.
+
+Discarding the joiner's limits is the migration's one irreversible act, and the
+worst sub-case is a month where the surviving category has no limit of its own:
+the household loses that cap outright rather than having it replaced. The
+report's section 2 lists exactly those rows so they can be re-entered by hand.
+
+## Why the preview endpoint shares the redeem limiter
+
+Redeeming now rewrites data, so the joiner is shown what will happen first:
+`POST /api/shares/preview` returns the merge plan and consumes nothing.
+
+**It is mounted on the same `rateLimit()` *instance* as `POST /api/shares`,
+and that is a security requirement, not tidiness.** A second
+`rateLimit({ perUser: 5, global: 30, ... })` call would create its own closure
+with its own counters, handing an attacker a second independent budget against
+the same 10⁸-wide code space and doubling the exposure the arithmetic above
+assumes. Preview also answers the same opaque 404 for unknown, expired and
+already-redeemed codes, for the same reason redeeming does.
+
+A spec pins it: spend all five per-user attempts on preview, and redeeming must
+already answer 429.

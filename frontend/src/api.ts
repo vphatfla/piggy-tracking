@@ -130,17 +130,35 @@ export type Invite = {
 /** A household sharing relationship. Its existence *is* the active state: the
  *  pending half lives in `Invite`, and a Share row only ever comes from
  *  redeeming a code, so a row means both people agreed.
- *  `budgetOwnerUserId` names whichever member's categories/budgets are
- *  canonical for both; either member can change it. */
+ *
+ *  Nothing else to configure, deliberately. There used to be a
+ *  `budgetOwnerUserId` naming whose categories were canonical and a
+ *  `showBothBudgets` widening reads to both — the pair that made a partner's
+ *  categories visible but not editable. Both are gone: a share now has one set
+ *  of categories, merged when the code was redeemed, which both members edit.
+ *  See `SharePreview`. */
 export type Share = {
   id: number
   /** The *other* member, resolved server-side per request — the two are stored
    *  as a normalized pair, so neither column is "the partner" on its own. */
   partner: { id: number; firstName: string; lastName: string; email: string }
-  budgetOwnerUserId: number
-  /** When true, both members' categories and budgets are returned (read-only
-   *  for the non-owner's; writes still go to `budgetOwnerUserId`). */
-  showBothBudgets: boolean
+}
+
+/** What joining a household would do, from `POST /api/shares/preview`.
+ *  Redeeming rewrites data — same-named categories collapse into the sender's
+ *  and the joiner's limits on them are discarded — so this is shown and
+ *  confirmed first. Previewing neither creates the share nor consumes the
+ *  code. Names, not ids: it is read by a person deciding whether to join. */
+export type SharePreview = {
+  partner: { id: number; firstName: string; lastName: string; email: string }
+  /** Collapsed into the partner's row of the same name. */
+  merged: { name: string; preTax: boolean }[]
+  /** Limits the caller loses, beside the partner's that replaces each.
+   *  `theirs` is null when the partner has no limit on that category — the
+   *  caller's cap goes either way, which is the point of showing it. */
+  limitsReplaced: { name: string; yours: string; theirs: string | null }[]
+  /** The caller's categories with no counterpart, kept as they are. */
+  kept: { name: string; preTax: boolean }[]
 }
 
 /** One source of income, one-time or recurring — the counterpart to spending.
@@ -551,15 +569,20 @@ export function shareMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-/** Either member may change whose budgets are the write target and whether
- *  both members' are shown. Send only the fields that change. */
-export const updateShare = (
-  token: string,
-  id: number,
-  patch: { budgetOwnerUserId?: number; showBothBudgets?: boolean },
-) => request<Share>(`/api/shares/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }, token)
+/** What redeeming this code would merge, without redeeming it. Safe to call
+ *  more than once: it does not consume the invite. Shares one rate-limit
+ *  budget with `createShare` on the server, so a caller who burns their
+ *  attempts previewing cannot then redeem. */
+export const previewShare = (token: string, code: string) =>
+  request<SharePreview>(
+    '/api/shares/preview',
+    { method: 'POST', body: JSON.stringify({ code }) },
+    token,
+  )
 
-/** Ends the share. Non-destructive on both sides: nothing was migrated when
- *  the share was created, so nothing needs to be undone here either. 204. */
+/** Ends the share. **Both members keep everything**: the server duplicates the
+ *  household's categories and limits back to each of them and re-points their
+ *  own transactions, so neither leaves with spending filed under a label the
+ *  other owns. 204. */
 export const deleteShare = (token: string, id: number) =>
   requestVoid(`/api/shares/${id}`, { method: 'DELETE' }, token)

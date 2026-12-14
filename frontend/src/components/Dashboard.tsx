@@ -10,7 +10,6 @@ import { AddIncomeSheet } from './AddIncomeSheet'
 import { AddStatusOverlay } from './AddStatusOverlay'
 import { AddTransactionMenu } from './AddTransactionMenu'
 import { AddTransactionSheet } from './AddTransactionSheet'
-import { categoryDisplayName, CategoryOwnersContext } from '../categoryOwners'
 import { BudgetEditor } from './BudgetEditor'
 import { BudgetRow } from './BudgetRow'
 import { ErrorNotice } from './ErrorNotice'
@@ -68,9 +67,7 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
     refreshBudgets,
     setEditingBudgets,
     share,
-    onChangeBudgetView,
-    budgetOwnerId,
-    categoryOwnerLabel,
+    onPreviewShare,
     onLeaveShare,
     themePref,
     onThemeChange,
@@ -165,7 +162,7 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
   }
 
   return (
-    <CategoryOwnersContext value={{ labelFor: categoryOwnerLabel, budgetOwnerId }}>
+    <>
       <main className="min-h-screen bg-bg-grouped">
         <div className="mx-auto w-full max-w-xl space-y-6 px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-5">
           <header>
@@ -324,7 +321,7 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
                       {preTaxRows.map((r, i) => (
                         <BudgetRow
                           key={r.category.id}
-                          name={categoryDisplayName(r.category, categoryOwnerLabel(r.category))}
+                          name={r.category.name}
                           spent={r.spent}
                           limit={null}
                           limitNote={null}
@@ -409,8 +406,7 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
                   key={month}
                   token={accessToken}
                   month={month}
-                  categories={categories.filter((c) => c.userId === budgetOwnerId)}
-                  readOnlyCategories={categories.filter((c) => c.userId !== budgetOwnerId)}
+                  categories={categories}
                   budgets={budgets}
                   transactionCount={(id) => transactionsForCategory(id).length}
                   onRenameCategory={onRenameCategory}
@@ -428,7 +424,7 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
                   {budgetRows.map((r, i) => (
                     <BudgetRow
                       key={r.category.id}
-                      name={categoryDisplayName(r.category, categoryOwnerLabel(r.category))}
+                      name={r.category.name}
                       spent={r.spent}
                       limit={r.budget ? cents(r.budget.amount) : null}
                       first={i === 0}
@@ -526,7 +522,6 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
                   uncategorised,
                   preTaxRows,
                   preTaxUncategorised,
-                  (c) => categoryDisplayName(c, categoryOwnerLabel(c)),
                 )
                 return flow.nodes.length === 0 ? (
                   <p className="px-4 py-10 text-center text-subheadline text-label-secondary">
@@ -590,9 +585,8 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
         <SharePage
           open={sharingOpen}
           onClose={() => setSharingOpen(false)}
-          user={user}
           share={share}
-          onChangeBudgetView={onChangeBudgetView}
+          onPreviewShare={onPreviewShare}
           onLeaveShare={onLeaveShare}
           invite={invite}
           inviteStatus={inviteStatus}
@@ -602,6 +596,6 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
           onJoinWithCode={onJoinWithCode}
         />
       </main>
-    </CategoryOwnersContext>
+    </>
   )
 }

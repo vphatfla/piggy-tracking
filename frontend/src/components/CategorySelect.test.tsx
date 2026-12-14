@@ -131,3 +131,74 @@ describe('CategorySelect inline create', () => {
     expect(draftField()).not.toBeInTheDocument()
   })
 })
+
+/** A shared household's categories arrive already merged — the server collapses
+ *  same-named rows when the share is created — so this picker no longer does a
+ *  dedupe pass of its own, and no longer labels options by owner. These pin
+ *  that the list renders straight through. */
+describe('CategorySelect option list', () => {
+  // A real selection, so the "Category" placeholder option (shown only while
+  // nothing is picked) stays out of these assertions.
+  const renderWith = (categories: Category[], value = categories[0].id) =>
+    render(
+      <CategorySelect
+        categories={categories}
+        value={value}
+        onChange={vi.fn()}
+        onCreate={vi.fn()}
+      />,
+    )
+
+  const optionNames = () =>
+    screen
+      .getAllByRole('option')
+      .map((o) => o.textContent)
+      .filter((t) => t !== '+ New category…')
+
+  it('lists exactly what the server sends, with no owner suffix', () => {
+    renderWith([
+      aCategory({ id: 31, userId: 1, name: 'Groceries' }),
+      aCategory({ id: 32, userId: 2, name: 'Hobbies' }),
+    ])
+
+    expect(optionNames()).toEqual(['Groceries', 'Hobbies'])
+    // "Groceries · You" / "Groceries · Bea" was the old shape.
+    expect(screen.queryByText(/·/)).not.toBeInTheDocument()
+  })
+
+  it('no longer hides a duplicate name behind a client-side merge', () => {
+    // Two members' same-named rows used to collapse into one option here. That
+    // pass is gone, because the server merges them when the share is created —
+    // so if a duplicate ever does arrive it is visible and fixable rather than
+    // silently masked. This is the assertion that fails against the old code.
+    renderWith([
+      aCategory({ id: 31, userId: 1, name: 'Groceries' }),
+      aCategory({ id: 32, userId: 2, name: 'Groceries' }),
+    ])
+
+    expect(optionNames()).toEqual(['Groceries', 'Groceries'])
+  })
+
+  it('still groups pre-tax options separately when handed both sides', () => {
+    renderWith([
+      aCategory({ id: 31, name: 'Groceries', preTax: false }),
+      aCategory({ id: 40, name: 'Pre-tax 401k', preTax: true }),
+    ])
+
+    // The one grouping that survives: it tells the user which side re-filing a
+    // row would move it to, which no owner label ever did.
+    const group = screen.getByRole('group', { name: 'Pre-tax' })
+    expect(group).toBeInTheDocument()
+    expect(optionNames()).toEqual(['Groceries', 'Pre-tax 401k'])
+  })
+
+  it('leaves the list flat when every category is on one side', () => {
+    renderWith([
+      aCategory({ id: 40, name: 'Pre-tax 401k', preTax: true }),
+      aCategory({ id: 41, name: 'Pre-tax HSA', preTax: true }),
+    ])
+
+    // The add form hands over one side at a time, where the label is noise.
+    expect(screen.queryByRole('group')).not.toBeInTheDocument()
+  })
+})

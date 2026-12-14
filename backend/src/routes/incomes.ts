@@ -41,10 +41,11 @@ function monthBefore(month: string): string {
 
 // GET /api/incomes?month=YYYY-MM
 //
-// Income *effective* in that month, for every user visible to the caller —
-// visibleUserIds, not effectiveBudgetOwnerId: income does not merge under a
-// share the way Category/Budget do, it stays attributed and separate, only
-// pooled for visibility (same rule Transaction uses).
+// Income *effective* in that month, for every user visible to the caller.
+// Income is pooled for visibility but stays attributed and separately owned —
+// unlike Category/Budget, which a share merges into one set, and unlike
+// Transaction, which a partner may also edit. The write routes below are
+// where that difference actually lives.
 incomesRouter.get('/', async (req, res, next) => {
   try {
     const month = requiredMonth(req.query, 'month')

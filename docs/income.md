@@ -22,9 +22,9 @@ specified. What changed in the building is listed at the bottom.
 3. **Income does not merge under a Share, unlike Category/Budget.** Both
    partners' income stays separate and attributed — visible together (a
    household total needs both), never combined into one canonical row. This
-   is the opposite call from `effectiveBudgetOwnerId`, and it is deliberate:
-   there is no single "whose income is canonical" the way there is a single
-   canonical category list.
+   is the opposite call from the category merge, and it is deliberate: two
+   paychecks are two real things, where two categories named "Groceries" are
+   one thing spelled twice.
 
 ## The model
 
@@ -52,7 +52,7 @@ model Income {
 
 ## What is load-bearing
 
-- **No `@@unique`, unlike Budget's `(userId, categoryId, month)`.** More than
+- **No `@@unique`, unlike Budget's `(categoryId, month)`.** More than
   one income source can be in effect for the same user in the same month —
   a salary and a side gig are both real at once — so this is never resolved
   to "one row per key" the way `Budget.upsert` is. `GET` sums across every
@@ -79,12 +79,11 @@ model Income {
   is what `Transaction`'s write routes use to let a partner edit each
   other's rows. Income deliberately does not extend that trust: a partner
   can see the row (for the household total) but never edit or delete it.
-  This is a third sharing behavior, distinct from both existing ones in
-  `sharing.ts`:
-  - `effectiveBudgetOwnerId` — fully merged (Category/Budget); reads can span
-    both members when the share has `showBothBudgets`, writes never do
+  Income is the **only** model whose sharing behaviour differs now:
   - `visibleUserIds` on both read and write — visible **and** jointly
-    editable (Transaction)
+    editable. Transaction, Category and Budget all work this way; the
+    categories were merged into one set when the share was created, so there
+    is no owner to defer to.
   - Income — `visibleUserIds` on read only, `authedUserId` on write: visible
     but not editable by a partner.
 
