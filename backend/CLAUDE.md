@@ -37,6 +37,16 @@ recall are for the old layout and will be wrong here.
 - **No bundled query engine.** The client talks to Postgres through the
   `@prisma/adapter-pg` driver adapter, wired in `src/prisma.ts`. A `PrismaClient`
   constructed without `{ adapter }` will not work.
+- **`?schema=` in `DATABASE_URL` does not reach the adapter on its own**, and
+  it fails silently. The adapter opens a plain `pg` connection and `pg` ignores
+  query parameters it does not recognise, so a URL ending `?schema=test`
+  connects to `public` and every query runs there. The schema has to be passed
+  as `new PrismaPg({ connectionString }, { schema })` — `src/prisma.ts` parses
+  it out of the URL so there is still one source of truth. `prisma migrate`
+  *does* honour the URL, which is exactly what hid this: the test schema was
+  created and migrated correctly while the suite read and wrote dev data in
+  `public`. Found by asserting `current_schema()` from a spec; if anything
+  about the connection changes, assert it again rather than trusting the URL.
 - **The generated client is TypeScript, not JS**, emitted to
   `src/generated/prisma/` (gitignored; recreated by `npm run build` and by the
   Docker build). Import from `./generated/prisma/client.ts`.
@@ -83,10 +93,13 @@ Ten models. See `prisma/schema.prisma` for the authoritative definition.
   `PATCH` deliberately leaves it alone when the category is cleared to `null`.
   That makes "a transaction and its category agree" an invariant rather than a
   check, and makes re-filing a row the one thing that ever moves the flag.
-- **Category** — a user-owned spending label, `@@unique([userId, name])`. Scoped
-  per user, so two people naming the same thing differently never have to be
-  reconciled; nothing in this app reads across users, and a global taxonomy
-  would be machinery serving no feature.
+- **Category** — a spending label, `@@unique([userId, name])`. `userId` records
+  who created the row; under a share it confers **no permission** — both
+  members read and write every category in `visibleUserIds`, and a household
+  holds one category per name. That household-wide rule is narrower than any
+  index can express across two user ids, so `POST`/`PATCH /api/categories`
+  enforce it case-insensitively over `visibleUserIds`, and redeeming an invite
+  merges any pair that already collides (`src/household.ts`).
 
   **`Transaction.categoryId` is nullable in the database but required by the
   API.** Those are not in conflict: "every transaction is categorised" is a
@@ -133,12 +146,24 @@ Ten models. See `prisma/schema.prisma` for the authoritative definition.
 
   - **`categoryId` is `NOT NULL`.** A nullable one meaning "the overall budget"
     looks like a free extension and is not: Postgres treats NULLs as distinct in
-    a unique index, so `@@unique([userId, categoryId, month])` would accept two
-    overall budgets for the same month and enforce nothing. An overall cap needs
-    a separate model or a partial index.
+    a unique index, so the unique would accept two overall budgets for the same
+    month and enforce nothing. An overall cap needs a separate model or a
+    partial index.
   - **`month` is `VARCHAR(7)`** (`"2026-09"`), not a `DATE`. It sorts
     lexicographically and compares with `<=` exactly as the inheritance lookup
     needs, and carries no timezone to convert wrongly.
+
+  **The unique is `(categoryId, month)`, not `(userId, categoryId, month)`.**
+  It was the triple until either member of a share could set a limit — at which
+  point the triple admitted one row per member for the same category-month and
+  the inheritance lookup picked between them by whichever the `ORDER BY` landed
+  on. `categoryId` already determines the owner, so this says "one limit per
+  category per month" and means it. **`userId` must stay equal to the
+  category's owner**: `GET` filters on `userId IN visibleUserIds`, so a row
+  written under the *caller* reads fine while the share lasts and then goes
+  invisible to the category's owner the moment it ends. `PUT` therefore takes
+  the id from the resolved category, never from the token, and two specs pin
+  it.
 
   Inheritance is resolved **in JS, not in one clever query**: greatest-per-group
   is a Postgres `DISTINCT ON`, which Prisma's `distinct` is not, and the row
@@ -168,27 +193,30 @@ Ten models. See `prisma/schema.prisma` for the authoritative definition.
 - **Share** — pairwise household sharing; its existence *is* the active state.
   There is no pending/accepted status because the pending half lives in
   `Invite`: a Share row is only ever created by redeeming a code, so a row
-  means both people agreed. `budgetOwnerUserId` names whichever member's
-  Category/Budget rows are canonical for both. `visibleUserIds(userId)` and
-  `effectiveBudgetOwnerId(userId)` are the two resolution points every
-  share-aware route calls through — see `src/routes/shares.ts` and the
-  model's own doc-comment in `schema.prisma` for the full shape.
+  means both people agreed. **`visibleUserIds(userId)` is the only resolution
+  point** every share-aware route calls through — see `src/routes/shares.ts`
+  and the model's own doc-comment in `schema.prisma` for the full shape.
 
-  **`showBothBudgets` widens reads, never writes.** When true, `budgetScope(userId)`
-  returns both members' ids and GET `/api/categories`, GET `/api/budgets` and
-  `/exists` return both sets (each category carries its `userId`, which is how
-  the client groups them); a transaction may be filed under either member's
-  category. Creating, renaming and deleting categories and setting limits still
-  resolve through `effectiveBudgetOwnerId` alone — the other member's rows are
-  404 on those routes by design, so there is one write target and no
-  cross-user edit path. Switching the owner is how you edit the other side.
+  **A share has ONE set of categories, and both members write it.** Category
+  and Budget are scoped by `visibleUserIds` for reads *and* writes, exactly as
+  Transaction is. `Category.userId` records who created a row and confers no
+  permission: either member may rename, delete and budget any of them.
+
+  This replaced a `budgetOwnerUserId` naming whose rows were canonical plus a
+  `showBothBudgets` that widened reads to both while writes still went to the
+  owner alone. That asymmetry was the whole source of the feature's
+  complexity — the partner's categories rendered read-only, a three-way
+  "whose budgets are shown" setting, owner labels on every category — and
+  both columns are gone. **Creating and ending a share therefore migrate
+  data**, which no earlier version did: see `src/household.ts` and
+  `docs/sharing.md` § The merge.
 
   **The two members are stored normalized** — `userLoId` always holds the
   lesser user id — so `@@unique([userLoId, userHiId])` means "these two share
   at most once" instead of catching only one of the two orderings. Neither
   column means anything alone: there is **no initiator column**, because
-  nothing needed one. `budgetOwnerUserId` defaults to the invite's sender at
-  creation and that default is the only trace of who started it.
+  nothing needed one. Which member sent the code survives only in the merge,
+  where their categories win every name collision.
 
   **A user may be in at most one share, and the pair constraint does not
   enforce that** — `(A,B)` and `(A,C)` are different keys. It is enforced on
@@ -244,9 +272,9 @@ Ten models. See `prisma/schema.prisma` for the authoritative definition.
   **not** merge under a Share the way Category/Budget do: both partners'
   income stays separate and attributed (`ownerName`, same convention as
   `Transaction`), only *visibility* is pooled via `visibleUserIds` — a third
-  sharing behavior, distinct from both `effectiveBudgetOwnerId` (fully
-  merged) and `Transaction`'s `visibleUserIds`-on-write (visible **and**
-  jointly editable). **Income's write routes check `userId ===
+  sharing behavior, and now the *only* one that differs: Category/Budget and
+  Transaction both read and write through `visibleUserIds`, while Income reads
+  through it and writes through `authedUserId` — visible, never partner-editable. **Income's write routes check `userId ===
   authedUserId(req)` directly, never `visibleUserIds`** — a share partner
   can see the row but never edit or delete it.
 
@@ -616,6 +644,10 @@ changing the rule:
 | `src/routes/budgets.test.ts` | Forward inheritance: `month` names the month a limit was *set* for, editing an inherited limit inserts rather than rewrites, a not-yet-started category is **absent not zero**, and `/exists` is month-independent. See `docs/budgets.md`. |
 | `src/recurring.integration.test.ts` | `ensureGenerated` is idempotent, never materializes a future month, stops at `endMonth`, and never regenerates an occurrence deleted by hand. Months are derived from `new Date()`, never hardcoded, so the suite cannot rot. |
 | `src/routes/transactionsPatch.test.ts` | PATCH's absent-vs-null split: omitted means "leave alone", explicit `null` means "detach", an empty patch is a 400, and a patched field gets the same validation a created one does. |
+| `src/household.test.ts` | The merge plan, as pure functions: same name + same `preTax` merges, the same name *across* the pre-tax line does **not**, case variants merge with the sender's spelling kept, and replanning a merged household is a no-op. No DB, no HTTP, no rate limiter — deliberately where most of the merge's rules live. |
+| `src/routes/sharedCategories.test.ts` | What two sharing people may do: both read **and write** every household category and limit, duplicate names are refused household-wide and case-insensitively, one `Budget` row survives per category-month however many members write it, and `Budget.userId` follows the category rather than the caller. Also guards what sharing still does *not* merge — income stays visible-but-not-editable. |
+| `src/routes/householdMerge.test.ts` | The two data migrations. Merging re-points transactions and recurring templates, discards the joiner's limits, keeps `preTax` agreeing with the new category, and **loses no money** (summed totals before and after). Splitting leaves both members the full set with their own rows re-pointed, and a share → unshare → re-share round trip still merges cleanly. |
+| `src/routes/shares.test.ts` | The HTTP flow. `POST /preview` does not consume the invite, answers the same opaque 404 as redeeming, and **shares one rate-limit budget with it** — the security property. Also that `PATCH /api/shares/:id` is gone. |
 | `src/routes/{categories,transactions}.test.ts` | Find-or-create with case-insensitive matching, per-user scoping, range filtering, the money-as-string contract, and the delete asymmetry (a category's transactions survive, its budgets cascade). Also the pre-tax rules: a cross-side name collision 409s, `preTax` is not patchable, `POST` derives it from the category and ignores a body-supplied one, and clearing a category does **not** clear the flag. |
 
 **The test database is a separate Postgres *schema*, not a separate
@@ -642,6 +674,14 @@ deploy` against `TEST_DATABASE_URL` once before the whole suite, so the
 `test` schema is created and current — the same step `ci.yml`'s
 `backend-integration` job runs, just against a different schema.
 
+**`shareUsers(aId, bId)` puts two test users into an active share**, creating
+the `Share` row and both `activeShareId` claims directly — what
+`POST /api/shares` does after redeeming. It deliberately bypasses
+invite/redeem: that path is rate-limited and its merge is the subject of its
+own spec, so a test about *what sharing people can edit* should start from a
+share rather than from the thing that creates one. It needs no cleanup, since
+the row cascades from either User.
+
 **`useTestUsers()` in `src/test/helpers.ts` is how a spec gets authenticated
 callers.** Call it once at the top of a `describe`; the `newUser()` it returns
 creates a `User` with a unique `test-<uuid>@...` email, mints a bearer token
@@ -663,11 +703,14 @@ Three things about the harness that are deliberate:
   delete must not strand the rest of the list: a stale entry carried into the
   next test deletes an already-gone user and turns one real failure into a
   cascade of misleading `P2025`s.
-- **The rate limiters are module-level in-process state.** The invite
-  (10/user/hr) and redeem (5/user/hr) limiters in `src/middleware/rateLimit.ts`
-  are *not* reset between tests, so a future shares/invites spec will see
-  counters persist across tests in the same worker and must reckon with file
-  order. Nothing exercises them today.
+- **The rate limiters are module-level in-process state**, so
+  `resetRateLimits()` (`src/middleware/rateLimit.ts`) exists for tests and the
+  share specs call it in a `beforeEach`. Without it the redeem limiter's
+  *global* 30-per-hour cap is shared by every test in the worker and a full run
+  starts answering 429 partway through, depending on file order. It is never
+  called by application code — a window an attacker could clear is not a rate
+  limit. Most specs avoid the limiter entirely by building shares with
+  `shareUsers` (below) instead of redeeming a real code.
 
 **Two tsconfigs, and the reason matters.** Tests live under `src/`, but the
 `Dockerfile` copies both `dist/` and `src/` into the runtime stage, where
