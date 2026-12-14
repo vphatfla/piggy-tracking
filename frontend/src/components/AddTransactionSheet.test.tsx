@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { MONTH_SHORT_NAMES, formatMonthLabel } from '../month'
 import { aCategory } from '../test/factories'
 import { AddTransactionSheet } from './AddTransactionSheet'
 
@@ -98,5 +99,52 @@ describe('AddTransactionSheet', () => {
   it('dims the button only for an incomplete form', () => {
     renderSheet({ canSubmit: false, selectedCategory: null, categories: [] })
     expect(addButton().className).toMatch(/opacity-40/)
+  })
+
+  // `<input type="month">` had no picker at all on desktop Safari and Firefox,
+  // which is the whole reason MonthField exists. These pin the field's contract
+  // at this call site: optional, month-only, and never earlier than the
+  // spending date the entry already carries.
+  describe('the recurring end month', () => {
+    const endsField = (name: string) => screen.getByRole('button', { name: `Ends ${name}` })
+
+    it('is absent on a one-time entry', () => {
+      renderSheet()
+      expect(screen.queryByRole('button', { name: /^Ends/ })).not.toBeInTheDocument()
+    })
+
+    it('starts unset and says the series has no end', () => {
+      renderSheet({ recurringType: 'RECURRING' })
+      expect(endsField('No end date')).toBeInTheDocument()
+      expect(screen.getByText(/Posts on the 12th of every month, until ended\./)).toBeInTheDocument()
+    })
+
+    it('reports a picked month as YYYY-MM', async () => {
+      const setRecurringEndMonth = vi.fn()
+      renderSheet({ recurringType: 'RECURRING', setRecurringEndMonth })
+      await userEvent.click(endsField('No end date'))
+      await userEvent.click(screen.getByRole('button', { name: MONTH_SHORT_NAMES[11] }))
+      expect(setRecurringEndMonth).toHaveBeenCalledExactlyOnceWith('2026-12')
+    })
+
+    it('names the end month in words, in the field and in the helper text', () => {
+      renderSheet({ recurringType: 'RECURRING', recurringEndMonth: '2027-03' })
+      const march = formatMonthLabel('2027-03')
+      expect(endsField(march)).toBeInTheDocument()
+      expect(screen.getByText(new RegExp(`through ${march}\\.`))).toBeInTheDocument()
+      expect(screen.queryByText(/2027-03/)).not.toBeInTheDocument()
+    })
+
+    // An end before the start is a 400 from the backend. The cells that would
+    // earn it are not tappable, so the error is unreachable from here.
+    it('refuses a month before the spending date', async () => {
+      const setRecurringEndMonth = vi.fn()
+      renderSheet({ recurringType: 'RECURRING', setRecurringEndMonth })
+      await userEvent.click(endsField('No end date'))
+      expect(screen.getByRole('button', { name: MONTH_SHORT_NAMES[10] })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Previous year' })).toBeDisabled()
+      await userEvent.click(screen.getByRole('button', { name: MONTH_SHORT_NAMES[10] }))
+      expect(setRecurringEndMonth).not.toHaveBeenCalled()
+    })
   })
 })

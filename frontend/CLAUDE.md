@@ -394,6 +394,31 @@ because `new Date('2026-09-01')` is UTC midnight and slides to the previous day
 west of Greenwich. Same trap `formatDate` documents; `currentMonth` reads the
 user's clock for the same reason `todayIso` does.
 
+`monthParts` and `monthOf` are the same arithmetic in component-friendly form,
+and `MONTH_SHORT_NAMES` holds twelve locale abbreviations from one module-level
+`Intl.DateTimeFormat` — all three exist for `MonthField`.
+
+**Every month-and-year field is `MonthField`, never `<input type="month">`.**
+That native control is only fully implemented on mobile and on desktop Chrome:
+desktop Safari and Firefox draw a bare text box with no picker, showing the raw
+`yyyy-mm` string beside a `type="date"` field that *does* get one. `MonthField`
+is that control drawn by us — a 12-cell grid with year arrows, identical in
+every browser — and it is used twice: the "Ends" field in `AddTransactionSheet`
+(optional, so `clearable`, and `min`-bounded to the entry's own spending month
+so the backend's "endMonth before the start month" 400 is unreachable) and
+"From" in a recurring `IncomeRow` (required, unbounded). `type="date"` needs no
+such treatment — every current browser gives it a real picker.
+
+The grid is an **inline expanding panel, not a floating popover**, and that is
+not a style choice: `IncomeRow` sits inside a card wrapper with
+`overflow-hidden`, which clips an absolutely positioned panel at the card edge.
+Inline is also the idiom `Sheet.tsx`'s comment names for anything editing
+something already on screen. Dismissal is the shared `usePopoverMenu`; `viewYear`
+is set from the trigger's own click handler rather than an effect keyed on
+`open`, for the reason § Budgets vs List gives. Every button inside it is
+`type="button"` — the field lives in `AddTransactionSheet`'s `<form>`, where a
+bare button would post an incomplete entry, and a spec pins that.
+
 `monthBounds` feeds `getTransactions(token, { from, to })`, so the fetched list
 *is* the month and the header total is simply `sumMoney` over it. That stays
 true only while the fetch is month-scoped — a total over a partially-fetched
@@ -982,11 +1007,11 @@ is `docs/recurring-transactions.md`; this section is the two UI touchpoints.
 **`AddTransactionSheet` gains a One-time/Recurring segmented toggle**, the
 same component shape `AddIncomeSheet`'s already uses, but defaulting to
 **One-time** — the opposite call from Income, where most households'
-income actually is recurring. Recurring reveals an optional `<input
-type="month">` "Ends" field; Income's equivalent never takes one at
-creation, only via a later edit, because a lease or a financed purchase
-usually has a known end date up front where an income source usually
-doesn't. Submitting branches to `createRecurringTransaction`, which
+income actually is recurring. Recurring reveals an optional `MonthField`
+"Ends" field (see § The month is the unit of the screen); Income's
+equivalent never takes one at creation, only via a later edit, because a
+lease or a financed purchase usually has a known end date up front where an
+income source usually doesn't. Submitting branches to `createRecurringTransaction`, which
 returns `{ series, transaction }` rather than a bare transaction — the
 highlight-and-scroll behaviour in § App title needs the **occurrence's**
 id, never the series'.
@@ -1029,7 +1054,7 @@ src/
     Dashboard.tsx               # rendering only; calls useDashboard()
     AccountMenu.tsx, AddTransactionMenu.tsx, AddTransactionSheet.tsx,
     BudgetEditor.tsx, BudgetRow.tsx, CategorySelect.tsx, EditPanel.tsx,
-    ErrorNotice.tsx, MoneyFlowChart.tsx, Sheet.tsx, SortChip.tsx,
+    ErrorNotice.tsx, MoneyFlowChart.tsx, MonthField.tsx, Sheet.tsx, SortChip.tsx,
     StepButton.tsx, TransactionRow.tsx, ViewToggle.tsx, icons.tsx
 ```
 
