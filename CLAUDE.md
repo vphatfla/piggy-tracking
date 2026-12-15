@@ -174,6 +174,18 @@ opposite call from budgets; see `docs/income.md`), and merchant autocomplete in
 the add form — suggestions drawn from the pooled history, where accepting one
 also files the entry under the category that merchant was last filed under.
 
+**The List view has a search field**, matching the month's transactions by
+merchant name as the user types, ranked best-match-first. Client-side like
+every other reshape on this screen — one month's rows are already in memory.
+Two facts worth carrying: the filter reads the *already-ordered* list rather
+than rebuilding the pinned render order, which is what lets the ranking and
+the sort chips both apply at once; and an open search suppresses the
+month-change reset back to Budgets, so stepping months walks one merchant
+backwards. Search in the Budgets view is deliberately not built — a budget
+row's bar is `spent` vs `limit`, and a filtered `spent` would be scored
+against a limit it no longer matches. `frontend/CLAUDE.md` § Search has the
+rest.
+
 That last rule is why the add form's category state carries a
 `source: 'user' | 'merchant'` next to the id rather than a separate "touched"
 flag: a deliberate pick has to outrank a merchant's guess, and once a successful

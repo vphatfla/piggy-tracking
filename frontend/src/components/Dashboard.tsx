@@ -13,9 +13,10 @@ import { AddTransactionSheet } from './AddTransactionSheet'
 import { BudgetEditor } from './BudgetEditor'
 import { BudgetRow } from './BudgetRow'
 import { ErrorNotice } from './ErrorNotice'
-import { Chevron, ChevronDown, PlusIcon, SlidersIcon } from './icons'
+import { Chevron, ChevronDown, PlusIcon, SearchIcon, SlidersIcon } from './icons'
 import { IncomeRow } from './IncomeRow'
 import { PullToRefreshBanner } from './PullToRefreshBanner'
+import { SearchField } from './SearchField'
 import { SharePage } from './SharePage'
 import { SortChip } from './SortChip'
 import { StepButton } from './StepButton'
@@ -97,6 +98,12 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
     onDeleted,
     loading,
     error,
+    searchRows,
+    searching,
+    searchQuery,
+    setSearchQuery,
+    openSearch,
+    closeSearch,
     budgetRows,
     uncategorised,
     preTaxTotal,
@@ -111,7 +118,6 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
     addCategoryOptions,
     receiptFor,
     total,
-    rows,
     cents,
     sharingOpen,
     setSharingOpen,
@@ -128,7 +134,10 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
   // surprising thing.
   const { status: pullStatus, pullDistance } = usePullToRefresh({
     onRefresh: refresh,
-    disabled: addingTransaction || addingIncome || sharingOpen,
+    // `searching` joins the sheets here for the same reason they are listed:
+    // the gesture arms at scrollY === 0, which is exactly where the search
+    // field sits once it has scrolled itself to the top.
+    disabled: addingTransaction || addingIncome || sharingOpen || searching,
   })
 
   // Shared by both drill-down entry points (a real category and the
@@ -356,10 +365,33 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
             )}
           </header>
 
-          <section>
+          {/* The id is how useDashboard scrolls this to the top of the
+              viewport when the search field opens — see that effect. */}
+          <section id="transactions-section">
             {/* The toggle names this section itself — a separate "BUDGETS" /
-                "TRANSACTIONS" eyebrow caption above it would be redundant. */}
-            <div className="flex min-h-11 items-center justify-between gap-2">
+                "TRANSACTIONS" eyebrow caption above it would be redundant.
+
+                While search is open this row becomes the field, sticking to
+                the top of the viewport: the field, the results and the
+                keyboard have to be readable together, and this page has no
+                inner scroll container to pin anything against. The row keeps
+                its min-h-11 either way, so swapping between them shifts
+                nothing below. */}
+            <div
+              className={`flex min-h-11 items-center justify-between gap-2 ${
+                searching ? 'sticky top-0 z-10 bg-bg-grouped py-1' : ''
+              }`}
+            >
+              {searching ? (
+                <SearchField
+                  query={searchQuery}
+                  onQueryChange={setSearchQuery}
+                  onClose={closeSearch}
+                  resultCount={searchRows.length}
+                  monthLabel={formatMonthLabel(month)}
+                />
+              ) : (
+                <>
               <ViewToggle value={view} onChange={onViewChange} />
               {view === 'budgets' ? (
                 // One icon for the whole section rather than an edit control
@@ -390,10 +422,23 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
                     dir={sort.dir}
                     onClick={() => onSortPress('amount')}
                   />
+                  {/* Secondary action, so it takes the bg-accent/12 tint the
+                      budget editor's icon and an inactive SortChip use — the
+                      filled pill is reserved for the one primary action, "+". */}
+                  <button
+                    type="button"
+                    onClick={openSearch}
+                    aria-label="Search transactions"
+                    className="-mr-2 flex size-11 shrink-0 items-center justify-center rounded-full text-accent-text transition-colors duration-200 ease-out hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+                  >
+                    <SearchIcon />
+                  </button>
                 </div>
               ) : (
                 // Money Flow is a chart, not a list — nothing to sort or edit here.
                 null
+              )}
+                </>
               )}
             </div>
 
@@ -475,7 +520,10 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
               <ul
                 className={`mt-1 overflow-hidden rounded-card bg-surface shadow-card transition-opacity duration-200 ease-out ${dim}`}
               >
-                {rows.map((t, i) => (
+                {/* `searchRows` *is* `rows` while the field is closed, so this
+                    is the same list it always was — the filter costs nothing
+                    when nobody is searching. */}
+                {searchRows.map((t, i) => (
                   <TransactionRow
                     key={t.id}
                     transaction={t}
@@ -492,9 +540,15 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
                     highlighted={t.id === highlightedId}
                   />
                 ))}
-                {rows.length === 0 && !error && (
+                {searchRows.length === 0 && !error && (
                   <li className="px-4 py-10 text-center text-subheadline text-label-secondary">
-                    No transactions in {formatMonthLabel(month)}.
+                    {searchQuery.trim() ? (
+                      // Names the query back, so a typo is visible as a typo
+                      // rather than as an empty month.
+                      <>No results for “{searchQuery.trim()}”.</>
+                    ) : (
+                      <>No transactions in {formatMonthLabel(month)}.</>
+                    )}
                   </li>
                 )}
               </ul>
