@@ -38,6 +38,7 @@ import { spendByCategory } from '../budgetCalc'
 import type { View } from '../components/ViewToggle'
 import { cents, sumMoney, todayIso } from '../format'
 import { addMonths, currentMonth, monthBounds } from '../month'
+import { searchTransactions } from '../search'
 import { sortTransactions, type Sort, type SortKey } from '../sort'
 import { applyThemePreference, getStoredThemePreference, type ThemePreference } from '../theme'
 
@@ -72,6 +73,12 @@ export function useDashboard(session: Session) {
   // Which budget row's drill-down (its transactions for the month) is open.
   // 'uncategorised' is a sentinel since that bucket has no real category id.
   const [expandedCategoryId, setExpandedCategoryId] = useState<number | 'uncategorised' | null>(null)
+  // The List view's search field: whether it is open, and what is in it. Two
+  // fields rather than "a non-empty query means open", because an open field
+  // with nothing typed yet is a real state — it is showing the whole month
+  // with the keyboard up, waiting.
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
   const [categories, setCategories] = useState<Category[]>([])
   // Every merchant ever used, for the add form's autocomplete. All-time and
   // month-independent, so it is fetched once per session like categories —
@@ -209,7 +216,7 @@ export function useDashboard(session: Session) {
   // here and not in an effect.
   function changeMonth(delta: number) {
     setMonth((m) => addMonths(m, delta))
-    setView('budgets')
+    resetViewForMonthChange()
     setExpandedCategoryId(null)
   }
 
@@ -217,8 +224,18 @@ export function useDashboard(session: Session) {
   // than stepping — what the header's "Today" pill calls.
   function goToCurrentMonth() {
     setMonth(currentMonth())
-    setView('budgets')
+    resetViewForMonthChange()
     setExpandedCategoryId(null)
+  }
+
+  /** A fresh month wants its overview, so stepping drops back to Budgets —
+   *  except while the search field is open. Search lives only in List, so the
+   *  reset would close the field and discard the query the moment the user
+   *  stepped, which is the one thing a search across months must not do: the
+   *  query is kept precisely so stepping walks one merchant backwards month
+   *  by month. A user mid-search has already said what they are looking at. */
+  function resetViewForMonthChange() {
+    if (!searchOpen) setView('budgets')
   }
 
   // Not refresh(): re-reading the whole month would reshuffle the pinned row
@@ -529,6 +546,11 @@ export function useDashboard(session: Session) {
       setView('list')
       setExpandedCategoryId(null)
       setExpandedId(null)
+      // The new row has to be visible for the highlight-and-scroll below to
+      // have anything to scroll to. A live query would filter it straight back
+      // out whenever its merchant does not happen to answer that query.
+      setSearchOpen(false)
+      setSearchQuery('')
     }, 600)
     return () => clearTimeout(id)
   }, [addStatus])
@@ -536,6 +558,35 @@ export function useDashboard(session: Session) {
   function onViewChange(next: View) {
     setView(next)
     setExpandedCategoryId(null)
+    setExpandedId(null)
+    // Search is a List-view control. Leaving it open behind the Budgets or
+    // Money Flow view would keep the month-change reset suppressed by a field
+    // nobody can see.
+    if (next !== 'list') closeSearch()
+  }
+
+  function openSearch() {
+    setSearchOpen(true)
+    setExpandedId(null)
+  }
+
+  // Puts the field at the top of the viewport the moment it opens. Without
+  // this, the month header, the Income card and the Pre-tax card are still
+  // above it, and on a phone the keyboard then covers the results the user is
+  // typing to see — the field sticks, but it sticks below the fold. Looked up
+  // by DOM id for the same reason the highlight scroll below is: Dashboard.tsx
+  // stays rendering-only and plumbing a ref up to here buys nothing.
+  useEffect(() => {
+    if (!searchOpen) return
+    document.getElementById('transactions-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [searchOpen])
+
+  /** Closing discards the query — there is no draft to preserve, and a
+   *  reopened field showing the last search would filter the list before the
+   *  user had asked for anything. */
+  function closeSearch() {
+    setSearchOpen(false)
+    setSearchQuery('')
     setExpandedId(null)
   }
 
@@ -811,6 +862,14 @@ export function useDashboard(session: Session) {
   const totalIncome = sumMoney(incomes.map((i) => i.amount))
   const byId = new Map(transactions.map((t) => [t.id, t]))
   const rows = order.flatMap((id) => byId.get(id) ?? [])
+  // **Derived from `rows`, never from `order`.** `order` is state precisely so
+  // that saving an edit leaves a row where it was; rebuilding it from the
+  // query would hand that guarantee back. Filtering the already-ordered list
+  // instead keeps all three properties at once — the ranking decides between
+  // tiers, the active sort decides within one, and an edit still moves
+  // nothing. An empty query returns `rows` itself, so List view's own
+  // rendering is untouched when the field is closed.
+  const searchRows = searchTransactions(rows, searchQuery)
 
   return {
     accessToken,
@@ -911,6 +970,15 @@ export function useDashboard(session: Session) {
     receiptFor,
     total,
     rows,
+    /** `rows` filtered and ranked by the search field. Equal to `rows` by
+     *  identity whenever the query is empty, so List view can render this
+     *  unconditionally. */
+    searchRows,
+    searching: searchOpen,
+    searchQuery,
+    setSearchQuery,
+    openSearch,
+    closeSearch,
     cents,
   }
 }

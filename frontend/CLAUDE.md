@@ -438,6 +438,65 @@ between renders. **Move sorting server-side the day a month's rows get
 paginated** — at that point the client no longer holds everything it is
 ordering.
 
+## Search — List view only
+
+A magnifier beside the sort chips swaps the whole view-toggle row for a search
+field (`components/SearchField.tsx`), filtering the month's transactions by
+merchant name as the user types. `src/search.ts` owns the matching;
+`useDashboard` owns the query.
+
+**Matching is tiered, not a plain filter.** `matchTier` scores a name exact
+(1) → prefix (2) → a later word's prefix (3) → contains anywhere (4), and the
+tiers are exclusive so a name qualifying for several appears once. Both sides
+are folded — lowercased, then NFD with combining marks stripped — so `cafe`
+finds `Café`. **Nothing builds a RegExp from the query**: it is user input, so
+a `.` would match any character and a `(` would throw.
+
+Four rules hold the rest together:
+
+- **The filter reads `rows`, never `order`.** `order` is state precisely so
+  that saving an edit leaves a row where it was (see § Editing a row);
+  rebuilding it from the query would hand that guarantee back.
+  `searchTransactions` partitions the already-ordered list into tier buckets
+  and concatenates, so the ranking decides *between* tiers while the active
+  sort still decides *within* one — the sort chips keep working with the field
+  open. An empty query returns `rows` itself, by identity, so List view's
+  rendering is untouched when nobody is searching.
+- **An open search suppresses the month-change view reset.**
+  `changeMonth`/`goToCurrentMonth` normally drop back to Budgets; search lives
+  only in List, so the reset would close the field and discard the query the
+  moment the user stepped. Keeping both is the point — stepping walks one
+  merchant backwards month by month. `resetViewForMonthChange` is the one
+  place that decides.
+- **There is no debounce, deliberately.** One month is tens of rows, so a pass
+  costs microseconds, and waiting out a timer is exactly the lag the field
+  exists to avoid. Its absence looks like an omission, hence the comment in
+  `search.ts`.
+- **A successful add clears the search**, in the same 600ms effect that flips
+  the view to List and sets `highlightedId`. A new row whose merchant does not
+  answer the live query would be filtered straight back out, leaving the
+  confirmation scrolling to a row that is not rendered.
+
+**The layout is the hard part of this feature, not the matching.** The field,
+its results and the keyboard have to be legible together, and this page has no
+inner scroll container to pin anything against — `<main>` is a bare
+`min-h-screen` and the page itself scrolls. So: the row goes `sticky top-0`
+while active, `useDashboard` scrolls `#transactions-section` to the top of the
+viewport when the field opens (by DOM id, same precedent as the post-add
+highlight scroll), and `usePullToRefresh` adds `searching` to its `disabled`
+expression — the gesture arms at `scrollY === 0`, which is exactly where the
+field now sits.
+
+Search is **scoped to the month in view**, because the client only holds one
+month; the placeholder says which. A wider search needs the server, next to
+the `GET /api/transactions/summary` work in the root guide.
+
+**Deferred on purpose**: search in the Budgets view, and matching a category
+name. Budget rows carry `spent` vs `limit`, and recomputing `spent` from a
+search would draw a bar scored against a limit it can no longer be compared
+to — so that version needs a matched-subtotal line of its own rather than a
+reused row.
+
 ## Categories
 
 `GET /api/categories` is fetched **once per session, in its own effect keyed on
@@ -1052,8 +1111,8 @@ A `· Recurring` caption suffix on `TransactionRow`, next to the existing
 ```
 src/
   App.tsx, SignIn.tsx          # session machine, sign-in screen
-  api.ts, format.ts, month.ts, theme.ts, google.ts, sort.ts, budgetCalc.ts,
-  sankeyCalc.ts, ui.ts
+  api.ts, format.ts, month.ts, theme.ts, google.ts, sort.ts, search.ts,
+  budgetCalc.ts, sankeyCalc.ts, ui.ts
   hooks/
     usePopoverMenu.ts          # open + outside-click/Escape dismissal, shared
     useDashboard.ts            # all of Dashboard's state, effects, and derived
@@ -1062,8 +1121,9 @@ src/
     Dashboard.tsx               # rendering only; calls useDashboard()
     AccountMenu.tsx, AddTransactionMenu.tsx, AddTransactionSheet.tsx,
     BudgetEditor.tsx, BudgetRow.tsx, CategorySelect.tsx, EditPanel.tsx,
-    ErrorNotice.tsx, MoneyFlowChart.tsx, MonthField.tsx, Sheet.tsx, SortChip.tsx,
-    StepButton.tsx, TransactionRow.tsx, ViewToggle.tsx, icons.tsx
+    ErrorNotice.tsx, MoneyFlowChart.tsx, MonthField.tsx, SearchField.tsx,
+    Sheet.tsx, SortChip.tsx, StepButton.tsx, TransactionRow.tsx,
+    ViewToggle.tsx, icons.tsx
 ```
 
 This split happened after the code had grown to one 1,390-line `App.tsx`
@@ -1117,6 +1177,12 @@ specs — `npm run typecheck` runs both**, exactly as the backend does.
 - A spec for a hook (`useDashboard.canAdd.test.ts`) stubs the whole `../api`
   module. `useDashboard` fires eight requests on mount, none of them relevant
   to a derived boolean.
+- `search.test.ts` pins the tier order itself — including the two cases that
+  look like over-testing and are not: that regex metacharacters stay literal,
+  and that **the incoming order survives inside a tier**, which is the whole
+  mechanism by which the sort chips keep working while the field is open. It
+  was checked against a naive `includes` filter with the tiers removed: 13 of
+  35 failed.
 - `SharePage.test.tsx` covers the preview-then-confirm join flow: that
   submitting a code previews rather than joins, that the limits being replaced
   are rendered with their actual numbers, that confirming redeems the
