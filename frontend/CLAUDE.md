@@ -593,6 +593,22 @@ modal blocks the page, and it is not the iOS idiom.
 
 ## Budgets vs List — the view toggle
 
+The section header row is `ViewControls` (`components/ViewControls.tsx`): the
+toggle on the left, the active view's own controls on the right, and — while
+search is open — the search field in place of both.
+
+**That row wraps, and must.** Its widest state is List's: the three-option
+toggle plus Date, Amount and the magnifier, about 460px of controls against
+343px of content width on a 375px phone. Nothing in it may shrink instead —
+every child is a 44px tap target with a label that has to stay readable — so
+the controls drop to a second line, right-aligned with `ms-auto`, and rejoin
+the toggle's line once the viewport can hold both. It shipped as one
+`justify-between` line of `shrink-0` children, which put the magnifier past
+the right screen edge where no phone could tap it. `ViewControls.test.tsx`
+pins the rule as a class assertion, since jsdom has no layout to measure.
+The row is therefore two lines tall on a phone and one when search opens; the
+scroll-to-top that comes with opening the field hides the shift.
+
 The section under the month total is one `<section>` with two views, switched
 by `ViewToggle` (`components/ViewToggle.tsx`) — **Budgets is the default**;
 List is the old always-visible transaction list, now opt-in. The toggle is
@@ -1123,7 +1139,7 @@ src/
     BudgetEditor.tsx, BudgetRow.tsx, CategorySelect.tsx, EditPanel.tsx,
     ErrorNotice.tsx, MoneyFlowChart.tsx, MonthField.tsx, SearchField.tsx,
     Sheet.tsx, SortChip.tsx, StepButton.tsx, TransactionRow.tsx,
-    ViewToggle.tsx, icons.tsx
+    ViewControls.tsx, ViewToggle.tsx, icons.tsx
 ```
 
 This split happened after the code had grown to one 1,390-line `App.tsx`

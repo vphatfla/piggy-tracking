@@ -13,15 +13,13 @@ import { AddTransactionSheet } from './AddTransactionSheet'
 import { BudgetEditor } from './BudgetEditor'
 import { BudgetRow } from './BudgetRow'
 import { ErrorNotice } from './ErrorNotice'
-import { Chevron, ChevronDown, PlusIcon, SearchIcon, SlidersIcon } from './icons'
+import { Chevron, ChevronDown, PlusIcon } from './icons'
 import { IncomeRow } from './IncomeRow'
 import { PullToRefreshBanner } from './PullToRefreshBanner'
-import { SearchField } from './SearchField'
 import { SharePage } from './SharePage'
-import { SortChip } from './SortChip'
 import { StepButton } from './StepButton'
 import { TransactionRow } from './TransactionRow'
-import { ViewToggle } from './ViewToggle'
+import { ViewControls } from './ViewControls'
 
 // The only chart with a recharts dependency, so it's the only chunk that
 // pays for recharts' bundle size — Budgets and List never load it.
@@ -368,79 +366,21 @@ export function Dashboard({ session, onLogout }: { session: Session; onLogout: (
           {/* The id is how useDashboard scrolls this to the top of the
               viewport when the search field opens — see that effect. */}
           <section id="transactions-section">
-            {/* The toggle names this section itself — a separate "BUDGETS" /
-                "TRANSACTIONS" eyebrow caption above it would be redundant.
-
-                While search is open this row becomes the field, sticking to
-                the top of the viewport: the field, the results and the
-                keyboard have to be readable together, and this page has no
-                inner scroll container to pin anything against. The row keeps
-                its min-h-11 either way, so swapping between them shifts
-                nothing below. */}
-            <div
-              className={`flex min-h-11 items-center justify-between gap-2 ${
-                searching ? 'sticky top-0 z-10 bg-bg-grouped py-1' : ''
-              }`}
-            >
-              {searching ? (
-                <SearchField
-                  query={searchQuery}
-                  onQueryChange={setSearchQuery}
-                  onClose={closeSearch}
-                  resultCount={searchRows.length}
-                  monthLabel={formatMonthLabel(month)}
-                />
-              ) : (
-                <>
-              <ViewToggle value={view} onChange={onViewChange} />
-              {view === 'budgets' ? (
-                // One icon for the whole section rather than an edit control
-                // per row: setting limits is a thing done occasionally, and it
-                // wants one screen where every category is visible at once.
-                <button
-                  type="button"
-                  onClick={onToggleBudgetEditor}
-                  aria-label={editingBudgets ? 'Close budget editor' : 'Edit budgets'}
-                  aria-expanded={editingBudgets}
-                  className={`-mr-2 flex size-11 shrink-0 items-center justify-center rounded-full transition-colors duration-200 ease-out focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none ${
-                    editingBudgets ? 'bg-accent/12 text-accent-text' : 'text-accent-text hover:bg-surface-raised'
-                  }`}
-                >
-                  <SlidersIcon />
-                </button>
-              ) : view === 'list' ? (
-                <div className="flex shrink-0 items-center gap-1">
-                  <SortChip
-                    label="Date"
-                    active={sort.key === 'date'}
-                    dir={sort.dir}
-                    onClick={() => onSortPress('date')}
-                  />
-                  <SortChip
-                    label="Amount"
-                    active={sort.key === 'amount'}
-                    dir={sort.dir}
-                    onClick={() => onSortPress('amount')}
-                  />
-                  {/* Secondary action, so it takes the bg-accent/12 tint the
-                      budget editor's icon and an inactive SortChip use — the
-                      filled pill is reserved for the one primary action, "+". */}
-                  <button
-                    type="button"
-                    onClick={openSearch}
-                    aria-label="Search transactions"
-                    className="-mr-2 flex size-11 shrink-0 items-center justify-center rounded-full text-accent-text transition-colors duration-200 ease-out hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-                  >
-                    <SearchIcon />
-                  </button>
-                </div>
-              ) : (
-                // Money Flow is a chart, not a list — nothing to sort or edit here.
-                null
-              )}
-                </>
-              )}
-            </div>
+            <ViewControls
+              view={view}
+              onViewChange={onViewChange}
+              editingBudgets={editingBudgets}
+              onToggleBudgetEditor={onToggleBudgetEditor}
+              sort={sort}
+              onSortPress={onSortPress}
+              searching={searching}
+              onOpenSearch={openSearch}
+              searchQuery={searchQuery}
+              onSearchQueryChange={setSearchQuery}
+              onCloseSearch={closeSearch}
+              searchResultCount={searchRows.length}
+              monthLabel={formatMonthLabel(month)}
+            />
 
             {view === 'budgets' ? (
               editingBudgets ? (
